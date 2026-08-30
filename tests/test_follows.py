@@ -58,3 +58,36 @@ def test_rechaza_token_invalido(client):
     )
 
     assert response.status_code == 401
+
+def test_unfollow_elimina_la_relacion(client):
+    follower = create_verified_user()
+    followee = create_verified_user()
+    followee_id = decode_user_id(followee["access_token"])
+    headers = {"Authorization": f"Bearer {follower['access_token']}"}
+
+    client.post(f"/follows/{followee_id}", headers=headers)
+    delete_response = client.delete(f"/follows/{followee_id}", headers=headers)
+
+    assert delete_response.status_code == 204
+
+    recreate_response = client.post(f"/follows/{followee_id}", headers=headers)
+    assert recreate_response.status_code == 201
+
+
+def test_unfollow_sin_relacion_previa_devuelve_404(client):
+    follower = create_verified_user()
+    followee = create_verified_user()
+    followee_id = decode_user_id(followee["access_token"])
+
+    response = client.delete(
+        f"/follows/{followee_id}",
+        headers={"Authorization": f"Bearer {follower['access_token']}"},
+    )
+
+    assert response.status_code == 404
+
+
+def test_unfollow_rechaza_sin_token(client):
+    response = client.delete("/follows/00000000-0000-0000-0000-000000000000")
+
+    assert response.status_code == 401

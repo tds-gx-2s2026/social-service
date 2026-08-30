@@ -45,3 +45,22 @@ async def create_follow(
     db.commit()
     db.refresh(follow)
     return follow
+
+@router.delete("/{user_id}", status_code=204)
+async def delete_follow(
+    user_id: str,
+    current_user: AuthenticatedContext = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    follower_id = current_user.sub
+
+    existing = (
+        db.query(Follow)
+        .filter(Follow.follower_id == follower_id, Follow.followee_id == user_id)
+        .first()
+    )
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Follow not found")
+
+    db.delete(existing)
+    db.commit()
