@@ -1,0 +1,47 @@
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.orm import Session
+
+from app.auth import AuthenticatedContext, get_current_user, get_user_privacy
+from app.database import get_db
+from app.models import Follow, FollowStatus
+from app.schemas import FollowResponse
+
+router = APIRouter(prefix="/follows", tags=["follows"])
+
+
+@router.post("/{user_id}", response_model=FollowResponse, status_code=201)
+async def create_follow(
+    user_id: str,
+    current_user: AuthenticatedContext = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    follower_id = current_user.sub
+
+    if follower_id == user_id:
+        raise HTTPException(status_code=400, detail="Cannot follow yourself")
+
+    existing = (
+        db.query(Follow)
+        .filter(Follow.follower_id == follower_id, Follow.followee_id == user_id)
+        .first()
+    )
+    if existing is not None:
+        return existing
+
+    is_private = await get_user_privacy(user_id)
+    status = FollowStatus.PENDING if is_private else FollowStatus.ACCEPTED
+
+    follow = Follow(
+        follower_id=follower_id,
+        followee_id=user_id,
+        status=status,
+    )
+    if status == FollowStatus.ACCEPTED:
+        from datetime import datetime, timezone
+
+        follow.accepted_at = datetime.now(timezone.utc)
+
+    db.add(follow)
+    db.commit()
+    db.refresh(follow)
+    return follow

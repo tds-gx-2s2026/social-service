@@ -1,0 +1,17 @@
+from datetime import datetime
+from uuid import UUID
+
+from pydantic import BaseModel
+
+from app.models import FollowStatus
+
+
+class FollowResponse(BaseModel):
+    id: UUID
+    follower_id: UUID
+    followee_id: UUID
+    status: FollowStatus
+    created_at: datetime
+    accepted_at: datetime | None
+
+    model_config = {"from_attributes": True}
