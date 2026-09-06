@@ -1,0 +1,60 @@
+from fastapi import APIRouter, Depends
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+from uuid import UUID
+
+from app.auth import AuthenticatedContext, get_current_user
+from app.database import get_db
+from app.models import Block, Follow, FollowStatus
+
+router = APIRouter(prefix="/internal", tags=["internal"])
+
+
+@router.get("/feed-authors")
+def feed_authors(
+    current_user: AuthenticatedContext = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Autores que el actor puede consumir en su feed.
+
+    El viewer siempre se deriva del Bearer validado: nunca se acepta un id
+    arbitrario en la URL. Los bloqueos en cualquiera de las dos direcciones
+    excluyen al autor aunque exista un follow aceptado.
+    """
+    viewer_id = UUID(current_user.sub)
+    blocked_ids = {
+        str(blocked_id)
+        for (blocked_id,) in db.query(
+            Block.blocked_id.label("blocked_id")
+        ).filter(Block.blocker_id == viewer_id)
+    }
+    blocked_ids.update(
+        str(blocker_id)
+        for (blocker_id,) in db.query(
+            Block.blocker_id.label("blocker_id")
+        ).filter(Block.blocked_id == viewer_id)
+    )
+
+    author_ids = [
+        str(followee_id)
+        for (followee_id,) in db.query(Follow.followee_id)
+        .filter(
+            Follow.follower_id == viewer_id,
+            Follow.status == FollowStatus.ACCEPTED,
+        )
+        .order_by(Follow.followee_id)
+        if str(followee_id) not in blocked_ids
+    ]
+    excluded_ids = {str(viewer_id), *author_ids, *blocked_ids}
+    suggestions = [
+        str(followee_id)
+        for followee_id, _followers in db.query(
+            Follow.followee_id, func.count(Follow.id).label("followers")
+        )
+        .filter(Follow.status == FollowStatus.ACCEPTED)
+        .group_by(Follow.followee_id)
+        .order_by(func.count(Follow.id).desc(), Follow.followee_id)
+        .limit(20)
+        if str(followee_id) not in excluded_ids
+    ][:5]
+    return {"authorIds": author_ids, "suggestionIds": suggestions}
