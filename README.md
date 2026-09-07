@@ -149,3 +149,44 @@ integration/ # Postgres e Identity reales, verifican persistencia y contratos
 Los tests son independientes entre sí: cada uno limpia o no depende de datos dejados por otro.
 Los integration tests limpian las tablas relevantes después de cada test (ver
 `tests/integration/conftest.py`).
+## Pipeline de CI
+
+El workflow (`.github/workflows/ci.yml`) corre en cada Pull Request y en pushes a `main`, con
+tres jobs:
+
+### 1. `lint`
+Instala dependencias y corre:
+```bash
+ruff check app/ tests/
+ruff format --check app/ tests/
+```
+Falla si hay errores de lint o si algún archivo no está formateado según `pyproject.toml`.
+
+### 2. `unit-tests`
+Corre la suite de unit tests con cobertura:
+```bash
+pytest tests/unit/ --cov=app --cov-report=term-missing --cov-fail-under=85
+```
+Falla si algún test rompe, o si la cobertura total cae por debajo del 85%. No requiere Postgres
+ni `identity-service`: usa un `DATABASE_URL` dummy solo para que el módulo pueda importarse.
+
+### 3. `integration-tests`
+Corre después de que `lint` y `unit-tests` pasen. Este job es más pesado porque levanta el
+entorno completo dentro del propio pipeline:
+
+- Clona este repo y, por separado, `identity-service` (repo privado — requiere el secret
+  `IDENTITY_SERVICE_PAT`, un fine-grained token con permiso de lectura sobre `identity-service`).
+- Levanta PostgreSQL de `social-service` vía `docker compose`, crea la base de test, y corre las
+  migraciones de Alembic.
+- Levanta MailHog y `identity-service` real (build + run vía su propio `docker-compose.yml`),
+  necesarios porque los integration tests registran y verifican usuarios reales contra Identity.
+- Espera a que `identity-service` responda en `/actuator/health` antes de arrancar.
+- Corre `pytest tests/integration/`.
+
+Este job no depende de que exista un ambiente de `identity-service` desplegado en otro lado — lo
+levanta él mismo, así el pipeline es autocontenido.
+
+### Requisitos para que el pipeline funcione
+
+- Secret `IDENTITY_SERVICE_PAT` configurado en **Settings → Secrets and variables → Actions**
+  del repo, con un fine-grained PAT con permiso de solo lectura sobre `identity-service`.
