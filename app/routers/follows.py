@@ -1,4 +1,5 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -6,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.auth import AuthenticatedContext, get_current_user, get_user_privacy
 from app.database import get_db
 from app.models import Follow, FollowRequestLog, FollowStatus, UserStats
-from app.schemas import FollowResponse
+from app.schemas import FollowResponse, UnfollowResponse
 
 router = APIRouter(prefix="/follows", tags=["follows"])
 
@@ -60,7 +61,7 @@ async def create_follow(
     if existing is not None:
         return existing
 
-    window_start = datetime.now(timezone.utc) - RATE_LIMIT_WINDOW
+    window_start = datetime.now(UTC) - RATE_LIMIT_WINDOW
     recent_requests = (
         db.query(FollowRequestLog)
         .filter(
@@ -84,7 +85,7 @@ async def create_follow(
         status=status,
     )
     if status == FollowStatus.ACCEPTED:
-        follow.accepted_at = datetime.now(timezone.utc)
+        follow.accepted_at = datetime.now(UTC)
 
     db.add(follow)
     db.add(FollowRequestLog(follower_id=follower_id))
@@ -97,13 +98,13 @@ async def create_follow(
     return follow
 
 
-@router.delete("/{user_id}", status_code=204)
+@router.delete("/{user_id}", response_model=UnfollowResponse)
 async def delete_follow(
-    user_id: str,
+    user_id: UUID,
     current_user: AuthenticatedContext = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    follower_id = current_user.sub
+    follower_id = UUID(current_user.sub)
 
     existing = (
         db.query(Follow)
@@ -120,3 +121,23 @@ async def delete_follow(
         _decrement_counts(db, follower_id, user_id)
 
     db.commit()
+    viewer_following_count = (
+        db.query(Follow)
+        .filter(
+            Follow.follower_id == follower_id,
+            Follow.status == FollowStatus.ACCEPTED,
+        )
+        .count()
+    )
+    target_followers_count = (
+        db.query(Follow)
+        .filter(
+            Follow.followee_id == user_id,
+            Follow.status == FollowStatus.ACCEPTED,
+        )
+        .count()
+    )
+    return UnfollowResponse(
+        viewerFollowingCount=viewer_following_count,
+        targetFollowersCount=target_followers_count,
+    )

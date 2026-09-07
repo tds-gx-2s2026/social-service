@@ -1,9 +1,10 @@
+import os
 import uuid
 
 import httpx
 
-IDENTITY_URL = "http://localhost:8080"
-MAILHOG_URL = "http://localhost:8025"
+IDENTITY_URL = os.environ.get("IDENTITY_SERVICE_URL", "http://localhost:8080").rstrip("/")
+MAILHOG_URL = os.environ.get("MAIL_SERVICE_URL", "http://localhost:8025").rstrip("/")
 
 
 def create_verified_user() -> dict:
@@ -28,9 +29,7 @@ def create_verified_user() -> dict:
 
     token = _fetch_verification_token(email)
 
-    verify_response = httpx.post(
-        f"{IDENTITY_URL}/auth/verify-email", params={"token": token}
-    )
+    verify_response = httpx.post(f"{IDENTITY_URL}/auth/verify-email", params={"token": token})
     verify_response.raise_for_status()
 
     login_response = httpx.post(
@@ -63,7 +62,7 @@ def _fetch_verification_token(email: str) -> str:
     marker = "token="
     start = body.index(marker) + len(marker)
     end = body.find("\n", start)
-    return body[start:end if end != -1 else None].strip()
+    return body[start : end if end != -1 else None].strip()
 
 
 def decode_user_id(access_token: str) -> str:

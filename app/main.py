@@ -1,4 +1,5 @@
 from fastapi import FastAPI
+
 from app.routers import follows, internal
 
 app = FastAPI(title="social-service")

@@ -1,9 +1,218 @@
 # social-service
 
-## Contrato interno para Feed
+Microservicio de grafo social (follows, blocks) para UdeSA-X. Python/FastAPI + SQLAlchemy + PostgreSQL.
+
+## Levantar el servicio localmente
+
+### Requisitos
+
+- Python 3.11
+- Docker Desktop (para PostgreSQL)
+
+### Primera instalación
+
+```bash
+git clone https://github.com/tds-gx-2s2026/social-service.git
+cd social-service
+python3 -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+```
+
+`.env` contiene la configuración de desarrollo local (credenciales de Postgres, URL de
+`identity-service`, base de datos de test). Git lo ignora; no subir credenciales reales.
+
+### Levantar PostgreSQL
+
+```bash
+docker compose up -d
+docker compose ps
+```
+
+El healthcheck (`pg_isready`) debe marcar el contenedor `social-postgres` como `healthy` antes
+de que el servicio pueda conectarse.
+
+### Migraciones
+
+El esquema se versiona con Alembic. Para aplicar las migraciones pendientes:
+
+```bash
+alembic upgrade head
+```
+
+Para generar una migración nueva después de modificar `app/models.py`:
+
+```bash
+alembic revision --autogenerate -m "descripcion del cambio"
+```
+
+### Levantar el servicio
+
+```bash
+uvicorn app.main:app --reload
+```
+
+### Healthcheck
+
+```bash
+curl http://localhost:8000/health
+```
+
+Debe responder `{"status": "ok"}`. El healthcheck de PostgreSQL vive en `docker-compose.yml`
+(`pg_isready`); el de la aplicación es el endpoint `GET /health` de arriba.
+
+### Configuración
+
+Toda la configuración (credenciales de base de datos, URL de `identity-service`, timeouts) se
+recibe por variables de entorno — ver `.env.example` para la lista completa. Nada queda
+hardcodeado en el código.
+
+## Testing
+
+Este proyecto sigue la pirámide de testing vista en la materia: muchos unit tests rápidos y
+aislados en la base, menos integration tests que validan contra colaboradores reales arriba.
+
+### Unit tests
+
+Aíslan la lógica de decisión de cada endpoint reemplazando sus colaboradores externos —la sesión
+de base de datos y las llamadas a `identity-service`— por **dobles de prueba** (`unittest.mock`).
+Corren en milisegundos, sin Postgres ni `identity-service` real levantados.
+
+Cada test sigue el patrón **AAA (Arrange / Act / Assert)**: se arma el escenario con datos y
+dobles de prueba, se ejecuta la acción bajo prueba, y se verifica el resultado.
+
+Los dobles usados son en su mayoría **stubs**: devuelven una respuesta fija y controlada
+(por ejemplo, "Identity dice que esta cuenta es privada") sin verificar cómo fueron llamados.
+Donde el test necesita confirmar que una interacción ocurrió (por ejemplo, que se llamó a
+`db.commit()` una sola vez), el doble actúa como **mock**.
+
+```bash
+docker build -f Dockerfile.test -t social-service-tests .
+docker run --rm \
+  -e DATABASE_URL=postgresql://unused:unused@localhost:5432/unused \
+  -e INTERNAL_API_KEY=local-test-key \
+  social-service-tests pytest tests/unit/
+```
+
+Con cobertura (mínimo acordado: 85% sobre unit tests):
+
+```bash
+docker run --rm \
+  -e DATABASE_URL=postgresql://unused:unused@localhost:5432/unused \
+  -e INTERNAL_API_KEY=local-test-key \
+  social-service-tests pytest tests/unit/ --cov=app \
+    --cov-report=term-missing --cov-fail-under=85
+```
+
+### Integration tests
+
+Verifican que el servicio se integra correctamente con sus colaboradores reales: PostgreSQL (vía
+Docker Compose) e `identity-service` real corriendo en `localhost:8080`. Prueban constraints de
+base de datos, persistencia real, y el contrato HTTP contra Identity tal como se comporta en
+producción.
+
+Requieren tener levantados, además de `social-service`:
+
+```bash
+# En este repo
+docker compose up -d
+
+# En el repo de identity-service
+docker compose up -d
+```
+
+Correrlos:
+
+```bash
+docker run --rm --network host --env-file .env \
+  social-service-tests pytest tests/integration/
+```
+
+### Toda la suite
+
+```bash
+docker run --rm --network host --env-file .env social-service-tests pytest
+```
+
+### Lint y formato
+
+El proyecto usa [Ruff](https://docs.astral.sh/ruff/) para lint y formato, en un único config
+(`pyproject.toml`).
+
+```bash
+docker run --rm social-service-tests ruff check app/ tests/
+docker run --rm social-service-tests ruff format --check app/ tests/
+```
+
+## Estructura de tests
+
+tests/
+unit/ # sin Postgres ni Identity reales, dobles de prueba, rápidos
+integration/ # Postgres e Identity reales, verifican persistencia y contratos
+
+
+Los tests son independientes entre sí: cada uno limpia o no depende de datos dejados por otro.
+Los integration tests limpian las tablas relevantes después de cada test (ver
+`tests/integration/conftest.py`).
+## Pipeline de CI
+
+El workflow (`.github/workflows/ci.yml`) corre en cada Pull Request y en pushes a `main`, con
+tres jobs:
+
+### 1. `lint`
+Construye `Dockerfile.test` y corre dentro del contenedor:
+```bash
+docker run --rm social-service-tests ruff check app/ tests/
+docker run --rm social-service-tests ruff format --check app/ tests/
+```
+Falla si hay errores de lint o si algún archivo no está formateado según `pyproject.toml`.
+
+### 2. `unit-tests`
+Corre la suite de unit tests con cobertura:
+```bash
+docker run --rm social-service-tests pytest tests/unit/ --cov=app --cov-fail-under=85
+```
+Falla si algún test rompe, o si la cobertura total cae por debajo del 85%. No requiere Postgres
+ni `identity-service`: usa un `DATABASE_URL` dummy solo para que el módulo pueda importarse.
+
+### 3. `integration-tests`
+Corre después de que `lint` y `unit-tests` pasen. Este job es más pesado porque levanta el
+entorno completo dentro del propio pipeline:
+
+- Clona este repo y, por separado, `identity-service` (repo privado — requiere el secret
+  `IDENTITY_SERVICE_PAT`, un fine-grained token con permiso de lectura sobre `identity-service`).
+- Levanta PostgreSQL de `social-service` vía `docker compose`, crea la base de test, y corre las
+  migraciones de Alembic.
+- Levanta MailHog y `identity-service` real (build + run vía su propio `docker-compose.yml`),
+  necesarios porque los integration tests registran y verifican usuarios reales contra Identity.
+- Espera a que `identity-service` responda en `/actuator/health` antes de arrancar.
+- Corre `pytest tests/integration/` dentro de `social-service-tests`.
+
+Este job no depende de que exista un ambiente de `identity-service` desplegado en otro lado — lo
+levanta él mismo, así el pipeline es autocontenido.
+
+### Requisitos para que el pipeline funcione
+
+- Secret `IDENTITY_SERVICE_PAT` configurado en **Settings → Secrets and variables → Actions**
+  del repo, con un fine-grained PAT con permiso de solo lectura sobre `identity-service`.
+
+## Contratos internos para Feed
 
 `GET /internal/feed-authors` recibe el mismo Bearer del usuario final y devuelve
 `{"authorIds": [...], "suggestionIds": [...]}` con sus follows `ACCEPTED` y
 hasta cinco cuentas populares todavía no seguidas. Excluye relaciones pendientes
 y usuarios bloqueados en cualquiera de las dos direcciones. El viewer se deriva
 del token validado; el endpoint no acepta un `viewerId` enviado por el cliente.
+
+`DELETE /follows/{userId}` elimina inmediatamente una relación `ACCEPTED` o
+`PENDING`, sin confirmación, y devuelve los contadores derivados después de la
+transacción: `viewerFollowingCount` y `targetFollowersCount`. La siguiente
+consulta a `feed-authors` deja de incluir al usuario eliminado.
+
+## Credencial entre servicios
+
+Social consulta la privacidad mediante `GET /internal/users/{userId}` de
+Identity. Para esa llamada debe configurarse `INTERNAL_API_KEY` con el mismo
+secreto que usa Identity; Social lo envía sólo en el header
+`X-Internal-Api-Key`. Si falta la variable, la operación falla cerrada con 503.

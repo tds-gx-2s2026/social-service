@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
@@ -41,7 +41,7 @@ async def accept_all_pending(
         .all()
     )
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     for follow in pending:
         follow.status = FollowStatus.ACCEPTED
         follow.accepted_at = now
@@ -65,15 +65,15 @@ def feed_authors(
     viewer_id = UUID(current_user.sub)
     blocked_ids = {
         str(blocked_id)
-        for (blocked_id,) in db.query(
-            Block.blocked_id.label("blocked_id")
-        ).filter(Block.blocker_id == viewer_id)
+        for (blocked_id,) in db.query(Block.blocked_id.label("blocked_id")).filter(
+            Block.blocker_id == viewer_id
+        )
     }
     blocked_ids.update(
         str(blocker_id)
-        for (blocker_id,) in db.query(
-            Block.blocker_id.label("blocker_id")
-        ).filter(Block.blocked_id == viewer_id)
+        for (blocker_id,) in db.query(Block.blocker_id.label("blocker_id")).filter(
+            Block.blocked_id == viewer_id
+        )
     )
     author_ids = [
         str(followee_id)
