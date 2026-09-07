@@ -31,3 +31,4 @@ websockets==17.1
 coverage==7.16.0
 pytest-cov==7.1.0
 ruff==0.16.6
+pytest-asyncio==1.4.0
