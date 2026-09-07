@@ -1,3 +1,5 @@
+from datetime import UTC
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
@@ -37,14 +39,15 @@ async def create_follow(
         status=status,
     )
     if status == FollowStatus.ACCEPTED:
-        from datetime import datetime, timezone
+        from datetime import datetime
 
-        follow.accepted_at = datetime.now(timezone.utc)
+        follow.accepted_at = datetime.now(UTC)
 
     db.add(follow)
     db.commit()
     db.refresh(follow)
     return follow
+
 
 @router.delete("/{user_id}", status_code=204)
 async def delete_follow(

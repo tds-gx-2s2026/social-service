@@ -1,9 +1,151 @@
 # social-service
 
-## Contrato interno para Feed
+Microservicio de grafo social (follows, blocks) para UdeSA-X. Python/FastAPI + SQLAlchemy + PostgreSQL.
 
-`GET /internal/feed-authors` recibe el mismo Bearer del usuario final y devuelve
-`{"authorIds": [...], "suggestionIds": [...]}` con sus follows `ACCEPTED` y
-hasta cinco cuentas populares todavía no seguidas. Excluye relaciones pendientes
-y usuarios bloqueados en cualquiera de las dos direcciones. El viewer se deriva
-del token validado; el endpoint no acepta un `viewerId` enviado por el cliente.
+## Levantar el servicio localmente
+
+### Requisitos
+
+- Python 3.11
+- Docker Desktop (para PostgreSQL)
+
+### Primera instalación
+
+```bash
+git clone https://github.com/tds-gx-2s2026/social-service.git
+cd social-service
+python3 -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+```
+
+`.env` contiene la configuración de desarrollo local (credenciales de Postgres, URL de
+`identity-service`, base de datos de test). Git lo ignora; no subir credenciales reales.
+
+### Levantar PostgreSQL
+
+```bash
+docker compose up -d
+docker compose ps
+```
+
+El healthcheck (`pg_isready`) debe marcar el contenedor `social-postgres` como `healthy` antes
+de que el servicio pueda conectarse.
+
+### Migraciones
+
+El esquema se versiona con Alembic. Para aplicar las migraciones pendientes:
+
+```bash
+alembic upgrade head
+```
+
+Para generar una migración nueva después de modificar `app/models.py`:
+
+```bash
+alembic revision --autogenerate -m "descripcion del cambio"
+```
+
+### Levantar el servicio
+
+```bash
+uvicorn app.main:app --reload
+```
+
+### Healthcheck
+
+```bash
+curl http://localhost:8000/health
+```
+
+Debe responder `{"status": "ok"}`. El healthcheck de PostgreSQL vive en `docker-compose.yml`
+(`pg_isready`); el de la aplicación es el endpoint `GET /health` de arriba.
+
+### Configuración
+
+Toda la configuración (credenciales de base de datos, URL de `identity-service`, timeouts) se
+recibe por variables de entorno — ver `.env.example` para la lista completa. Nada queda
+hardcodeado en el código.
+
+## Testing
+
+Este proyecto sigue la pirámide de testing vista en la materia: muchos unit tests rápidos y
+aislados en la base, menos integration tests que validan contra colaboradores reales arriba.
+
+### Unit tests
+
+Aíslan la lógica de decisión de cada endpoint reemplazando sus colaboradores externos —la sesión
+de base de datos y las llamadas a `identity-service`— por **dobles de prueba** (`unittest.mock`).
+Corren en milisegundos, sin Postgres ni `identity-service` real levantados.
+
+Cada test sigue el patrón **AAA (Arrange / Act / Assert)**: se arma el escenario con datos y
+dobles de prueba, se ejecuta la acción bajo prueba, y se verifica el resultado.
+
+Los dobles usados son en su mayoría **stubs**: devuelven una respuesta fija y controlada
+(por ejemplo, "Identity dice que esta cuenta es privada") sin verificar cómo fueron llamados.
+Donde el test necesita confirmar que una interacción ocurrió (por ejemplo, que se llamó a
+`db.commit()` una sola vez), el doble actúa como **mock**.
+
+```bash
+pytest tests/unit/
+```
+
+Con cobertura (mínimo acordado: 85% sobre unit tests):
+
+```bash
+pytest tests/unit/ --cov=app --cov-report=term-missing --cov-fail-under=85
+```
+
+### Integration tests
+
+Verifican que el servicio se integra correctamente con sus colaboradores reales: PostgreSQL (vía
+Docker Compose) e `identity-service` real corriendo en `localhost:8080`. Prueban constraints de
+base de datos, persistencia real, y el contrato HTTP contra Identity tal como se comporta en
+producción.
+
+Requieren tener levantados, además de `social-service`:
+
+```bash
+# En este repo
+docker compose up -d
+
+# En el repo de identity-service
+docker compose up -d
+```
+
+Correrlos:
+
+```bash
+export $(cat .env | xargs)
+pytest tests/integration/
+```
+
+### Toda la suite
+
+```bash
+export $(cat .env | xargs)
+pytest
+```
+
+### Lint y formato
+
+El proyecto usa [Ruff](https://docs.astral.sh/ruff/) para lint y formato, en un único config
+(`pyproject.toml`).
+
+```bash
+ruff check app/ tests/       # lint
+ruff format --check app/ tests/  # verifica formato sin modificar
+ruff format app/ tests/      # aplica formato
+```
+
+## Estructura de tests
+
+tests/
+unit/ # sin Postgres ni Identity reales, dobles de prueba, rápidos
+integration/ # Postgres e Identity reales, verifican persistencia y contratos
+
+
+Los tests son independientes entre sí: cada uno limpia o no depende de datos dejados por otro.
+Los integration tests limpian las tablas relevantes después de cada test (ver
+`tests/integration/conftest.py`).

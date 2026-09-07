@@ -1,4 +1,4 @@
-from tests.identity_helper import create_verified_user, decode_user_id
+from tests.integration.identity_helper import create_verified_user, decode_user_id
 
 
 def test_crea_follow_a_cuenta_publica(client):
@@ -58,6 +58,7 @@ def test_rechaza_token_invalido(client):
     )
 
     assert response.status_code == 401
+
 
 def test_unfollow_elimina_la_relacion(client):
     follower = create_verified_user()

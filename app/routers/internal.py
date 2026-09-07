@@ -1,7 +1,8 @@
+from uuid import UUID
+
 from fastapi import APIRouter, Depends
 from sqlalchemy import func
 from sqlalchemy.orm import Session
-from uuid import UUID
 
 from app.auth import AuthenticatedContext, get_current_user
 from app.database import get_db
@@ -24,15 +25,15 @@ def feed_authors(
     viewer_id = UUID(current_user.sub)
     blocked_ids = {
         str(blocked_id)
-        for (blocked_id,) in db.query(
-            Block.blocked_id.label("blocked_id")
-        ).filter(Block.blocker_id == viewer_id)
+        for (blocked_id,) in db.query(Block.blocked_id.label("blocked_id")).filter(
+            Block.blocker_id == viewer_id
+        )
     }
     blocked_ids.update(
         str(blocker_id)
-        for (blocker_id,) in db.query(
-            Block.blocker_id.label("blocker_id")
-        ).filter(Block.blocked_id == viewer_id)
+        for (blocker_id,) in db.query(Block.blocker_id.label("blocker_id")).filter(
+            Block.blocked_id == viewer_id
+        )
     )
 
     author_ids = [
