@@ -3,24 +3,32 @@ import os
 os.environ["DATABASE_URL"] = os.environ["TEST_DATABASE_URL"]
 
 import pytest
+from alembic.config import Config
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
-from app.database import Base, get_db
+from alembic import command
+from app.database import get_db
 from app.main import app
 
 engine = create_engine(os.environ["TEST_DATABASE_URL"])
 TestSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def apply_migrations():
+    config = Config("alembic.ini")
+    config.set_main_option("sqlalchemy.url", os.environ["TEST_DATABASE_URL"])
+    command.upgrade(config, "head")
+    yield
+
+
 @pytest.fixture(autouse=True)
 def clean_database():
-    Base.metadata.create_all(bind=engine)
     yield
     with engine.begin() as connection:
-        connection.execute(Base.metadata.tables["follows"].delete())
-        connection.execute(Base.metadata.tables["blocks"].delete())
+        connection.execute(text("TRUNCATE TABLE follows, blocks RESTART IDENTITY CASCADE"))
 
 
 @pytest.fixture

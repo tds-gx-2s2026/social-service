@@ -72,7 +72,7 @@ jobs:
         working-directory: social-service
         run: |
           docker run --rm --network host \
-            -e DATABASE_URL=postgresql://social_user:social_pass@localhost:5434/social_db \
+            -e DATABASE_URL=postgresql://social_user:social_pass@localhost:5434/social_db_test \
             social-service-tests alembic upgrade head
 
       - name: Add MailHog to identity-service compose
