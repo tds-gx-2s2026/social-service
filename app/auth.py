@@ -4,12 +4,8 @@ from dataclasses import dataclass
 import httpx
 from fastapi import Header, HTTPException
 
-IDENTITY_SERVICE_URL = os.environ.get(
-    "IDENTITY_SERVICE_URL", "http://localhost:8080"
-).rstrip("/")
-IDENTITY_SERVICE_TIMEOUT_MS = int(
-    os.environ.get("IDENTITY_SERVICE_TIMEOUT_MS", "2000")
-)
+IDENTITY_SERVICE_URL = os.environ.get("IDENTITY_SERVICE_URL", "http://localhost:8080").rstrip("/")
+IDENTITY_SERVICE_TIMEOUT_MS = int(os.environ.get("IDENTITY_SERVICE_TIMEOUT_MS", "2000"))
 INTERNAL_API_KEY = os.environ.get("INTERNAL_API_KEY", "").strip()
 
 
@@ -47,18 +43,12 @@ async def get_current_user(
     try:
         payload = response.json()
     except ValueError:
-        raise HTTPException(
-            status_code=503, detail="Identity service returned an invalid response"
-        )
+        raise HTTPException(status_code=503, detail="Identity service returned an invalid response")
 
     if not _is_valid_context(payload):
-        raise HTTPException(
-            status_code=503, detail="Identity service returned an invalid response"
-        )
+        raise HTTPException(status_code=503, detail="Identity service returned an invalid response")
 
-    return AuthenticatedContext(
-        sub=payload["sub"], role=payload["role"], sid=payload["sid"]
-    )
+    return AuthenticatedContext(sub=payload["sub"], role=payload["role"], sid=payload["sid"])
 
 
 def _is_valid_context(payload: object) -> bool:
@@ -97,13 +87,9 @@ async def get_user_privacy(user_id: str) -> bool:
     try:
         payload = response.json()
     except ValueError:
-        raise HTTPException(
-            status_code=503, detail="Identity service returned an invalid response"
-        )
+        raise HTTPException(status_code=503, detail="Identity service returned an invalid response")
 
     if not isinstance(payload, dict) or "isPrivate" not in payload:
-        raise HTTPException(
-            status_code=503, detail="Identity service returned an invalid response"
-        )
+        raise HTTPException(status_code=503, detail="Identity service returned an invalid response")
 
     return bool(payload["isPrivate"])

@@ -1,6 +1,8 @@
+from datetime import UTC
+from uuid import UUID
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
-from uuid import UUID
 
 from app.auth import AuthenticatedContext, get_current_user, get_user_privacy
 from app.database import get_db
@@ -38,9 +40,9 @@ async def create_follow(
         status=status,
     )
     if status == FollowStatus.ACCEPTED:
-        from datetime import datetime, timezone
+        from datetime import datetime
 
-        follow.accepted_at = datetime.now(timezone.utc)
+        follow.accepted_at = datetime.now(UTC)
 
     db.add(follow)
     db.commit()
@@ -66,7 +68,6 @@ async def delete_follow(
 
     db.delete(existing)
     db.commit()
-
     viewer_following_count = (
         db.query(Follow)
         .filter(
