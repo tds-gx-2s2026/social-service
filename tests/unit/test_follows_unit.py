@@ -143,12 +143,18 @@ def test_unfollow_elimina_relacion_existente(client, mock_db):
         created_at=datetime.now(UTC),
     )
     mock_db.query.return_value.filter.return_value.first.return_value = existing_follow
+    mock_db.query.return_value.filter.return_value.count.side_effect = [3, 7]
     target_id = str(uuid.uuid4())
 
     # Act
     response = client.delete(f"/follows/{target_id}")
 
     # Assert: se elimina y confirma via commit
-    assert response.status_code == 204
+    assert response.status_code == 200
+    assert response.json() == {
+        "following": False,
+        "viewerFollowingCount": 3,
+        "targetFollowersCount": 7,
+    }
     mock_db.delete.assert_called_once_with(existing_follow)
     mock_db.commit.assert_called_once()

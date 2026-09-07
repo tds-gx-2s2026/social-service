@@ -1,4 +1,5 @@
 from datetime import UTC
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -6,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.auth import AuthenticatedContext, get_current_user, get_user_privacy
 from app.database import get_db
 from app.models import Follow, FollowStatus
-from app.schemas import FollowResponse
+from app.schemas import FollowResponse, UnfollowResponse
 
 router = APIRouter(prefix="/follows", tags=["follows"])
 
@@ -49,13 +50,13 @@ async def create_follow(
     return follow
 
 
-@router.delete("/{user_id}", status_code=204)
+@router.delete("/{user_id}", response_model=UnfollowResponse)
 async def delete_follow(
-    user_id: str,
+    user_id: UUID,
     current_user: AuthenticatedContext = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    follower_id = current_user.sub
+    follower_id = UUID(current_user.sub)
 
     existing = (
         db.query(Follow)
@@ -67,3 +68,23 @@ async def delete_follow(
 
     db.delete(existing)
     db.commit()
+    viewer_following_count = (
+        db.query(Follow)
+        .filter(
+            Follow.follower_id == follower_id,
+            Follow.status == FollowStatus.ACCEPTED,
+        )
+        .count()
+    )
+    target_followers_count = (
+        db.query(Follow)
+        .filter(
+            Follow.followee_id == user_id,
+            Follow.status == FollowStatus.ACCEPTED,
+        )
+        .count()
+    )
+    return UnfollowResponse(
+        viewerFollowingCount=viewer_following_count,
+        targetFollowersCount=target_followers_count,
+    )

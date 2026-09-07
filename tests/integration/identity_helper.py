@@ -1,9 +1,10 @@
+import os
 import uuid
 
 import httpx
 
-IDENTITY_URL = "http://localhost:8080"
-MAILHOG_URL = "http://localhost:8025"
+IDENTITY_URL = os.environ.get("IDENTITY_SERVICE_URL", "http://localhost:8080").rstrip("/")
+MAILHOG_URL = os.environ.get("MAIL_SERVICE_URL", "http://localhost:8025").rstrip("/")
 
 
 def create_verified_user() -> dict:

@@ -10,26 +10,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-          cache: "pip"
-      - run: pip install -r requirements.txt
-      - run: ruff check app/ tests/
-      - run: ruff format --check app/ tests/
+      - run: docker build -f Dockerfile.test -t social-service-tests .
+      - run: docker run --rm social-service-tests ruff check app/ tests/
+      - run: docker run --rm social-service-tests ruff format --check app/ tests/
 
   unit-tests:
     runs-on: ubuntu-latest
-    env:
-      DATABASE_URL: postgresql://unused:unused@localhost:5432/unused
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-          cache: "pip"
-      - run: pip install -r requirements.txt
-      - run: pytest tests/unit/ --cov=app --cov-report=term-missing --cov-report=xml --cov-fail-under=85
+      - run: docker build -f Dockerfile.test -t social-service-tests .
+      - name: Run unit tests and coverage gate
+        run: |
+          docker run --rm \
+            -e DATABASE_URL=postgresql://unused:unused@localhost:5432/unused \
+            -e INTERNAL_API_KEY=ci-only-internal-api-key \
+            -v "$GITHUB_WORKSPACE:/reports" \
+            social-service-tests \
+            pytest tests/unit/ --cov=app --cov-report=term-missing \
+              --cov-report=xml:/reports/coverage.xml --cov-fail-under=85
       - uses: actions/upload-artifact@v4
         with:
           name: coverage-report
@@ -51,16 +49,9 @@ jobs:
           token: ${{ secrets.IDENTITY_SERVICE_PAT }}
           path: identity-service
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-          cache: "pip"
-          cache-dependency-path: social-service/requirements.txt
-
-      - name: Install social-service dependencies
+      - name: Build social-service test image
         working-directory: social-service
-        run: pip install -r requirements.txt
+        run: docker build -f Dockerfile.test -t social-service-tests .
 
       - name: Start social-service PostgreSQL
         working-directory: social-service
@@ -98,6 +89,7 @@ jobs:
         working-directory: identity-service
         env:
           MAIL_HOST: mailhog
+          INTERNAL_API_KEY: ci-only-internal-api-key
         run: docker compose -f docker-compose.yml -f docker-compose.ci.yml up --build --wait
 
       - name: Wait for identity-service health
@@ -114,9 +106,12 @@ jobs:
 
       - name: Run integration tests
         working-directory: social-service
-        env:
-          DATABASE_URL: postgresql://social_user:social_pass@localhost:5434/social_db
-          TEST_DATABASE_URL: postgresql://social_user:social_pass@localhost:5434/social_db_test
-          IDENTITY_SERVICE_URL: http://localhost:8080
-          IDENTITY_SERVICE_TIMEOUT_MS: 2000
-        run: pytest tests/integration/
+        run: |
+          docker run --rm --network host \
+            -e DATABASE_URL=postgresql://social_user:social_pass@localhost:5434/social_db \
+            -e TEST_DATABASE_URL=postgresql://social_user:social_pass@localhost:5434/social_db_test \
+            -e IDENTITY_SERVICE_URL=http://localhost:8080 \
+            -e MAIL_SERVICE_URL=http://localhost:8025 \
+            -e IDENTITY_SERVICE_TIMEOUT_MS=2000 \
+            -e INTERNAL_API_KEY=ci-only-internal-api-key \
+            social-service-tests pytest tests/integration/

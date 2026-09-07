@@ -15,3 +15,9 @@ class FollowResponse(BaseModel):
     accepted_at: datetime | None
 
     model_config = {"from_attributes": True}
+
+
+class UnfollowResponse(BaseModel):
+    following: bool = False
+    viewerFollowingCount: int
+    targetFollowersCount: int

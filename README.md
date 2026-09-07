@@ -88,13 +88,21 @@ Donde el test necesita confirmar que una interacción ocurrió (por ejemplo, que
 `db.commit()` una sola vez), el doble actúa como **mock**.
 
 ```bash
-pytest tests/unit/
+docker build -f Dockerfile.test -t social-service-tests .
+docker run --rm \
+  -e DATABASE_URL=postgresql://unused:unused@localhost:5432/unused \
+  -e INTERNAL_API_KEY=local-test-key \
+  social-service-tests pytest tests/unit/
 ```
 
 Con cobertura (mínimo acordado: 85% sobre unit tests):
 
 ```bash
-pytest tests/unit/ --cov=app --cov-report=term-missing --cov-fail-under=85
+docker run --rm \
+  -e DATABASE_URL=postgresql://unused:unused@localhost:5432/unused \
+  -e INTERNAL_API_KEY=local-test-key \
+  social-service-tests pytest tests/unit/ --cov=app \
+    --cov-report=term-missing --cov-fail-under=85
 ```
 
 ### Integration tests
@@ -117,15 +125,14 @@ docker compose up -d
 Correrlos:
 
 ```bash
-export $(cat .env | xargs)
-pytest tests/integration/
+docker run --rm --network host --env-file .env \
+  social-service-tests pytest tests/integration/
 ```
 
 ### Toda la suite
 
 ```bash
-export $(cat .env | xargs)
-pytest
+docker run --rm --network host --env-file .env social-service-tests pytest
 ```
 
 ### Lint y formato
@@ -134,9 +141,8 @@ El proyecto usa [Ruff](https://docs.astral.sh/ruff/) para lint y formato, en un 
 (`pyproject.toml`).
 
 ```bash
-ruff check app/ tests/       # lint
-ruff format --check app/ tests/  # verifica formato sin modificar
-ruff format app/ tests/      # aplica formato
+docker run --rm social-service-tests ruff check app/ tests/
+docker run --rm social-service-tests ruff format --check app/ tests/
 ```
 
 ## Estructura de tests
@@ -155,17 +161,17 @@ El workflow (`.github/workflows/ci.yml`) corre en cada Pull Request y en pushes 
 tres jobs:
 
 ### 1. `lint`
-Instala dependencias y corre:
+Construye `Dockerfile.test` y corre dentro del contenedor:
 ```bash
-ruff check app/ tests/
-ruff format --check app/ tests/
+docker run --rm social-service-tests ruff check app/ tests/
+docker run --rm social-service-tests ruff format --check app/ tests/
 ```
 Falla si hay errores de lint o si algún archivo no está formateado según `pyproject.toml`.
 
 ### 2. `unit-tests`
 Corre la suite de unit tests con cobertura:
 ```bash
-pytest tests/unit/ --cov=app --cov-report=term-missing --cov-fail-under=85
+docker run --rm social-service-tests pytest tests/unit/ --cov=app --cov-fail-under=85
 ```
 Falla si algún test rompe, o si la cobertura total cae por debajo del 85%. No requiere Postgres
 ni `identity-service`: usa un `DATABASE_URL` dummy solo para que el módulo pueda importarse.
@@ -181,7 +187,7 @@ entorno completo dentro del propio pipeline:
 - Levanta MailHog y `identity-service` real (build + run vía su propio `docker-compose.yml`),
   necesarios porque los integration tests registran y verifican usuarios reales contra Identity.
 - Espera a que `identity-service` responda en `/actuator/health` antes de arrancar.
-- Corre `pytest tests/integration/`.
+- Corre `pytest tests/integration/` dentro de `social-service-tests`.
 
 Este job no depende de que exista un ambiente de `identity-service` desplegado en otro lado — lo
 levanta él mismo, así el pipeline es autocontenido.
@@ -190,3 +196,23 @@ levanta él mismo, así el pipeline es autocontenido.
 
 - Secret `IDENTITY_SERVICE_PAT` configurado en **Settings → Secrets and variables → Actions**
   del repo, con un fine-grained PAT con permiso de solo lectura sobre `identity-service`.
+
+## Contratos internos para Feed
+
+`GET /internal/feed-authors` recibe el mismo Bearer del usuario final y devuelve
+`{"authorIds": [...], "suggestionIds": [...]}` con sus follows `ACCEPTED` y
+hasta cinco cuentas populares todavía no seguidas. Excluye relaciones pendientes
+y usuarios bloqueados en cualquiera de las dos direcciones. El viewer se deriva
+del token validado; el endpoint no acepta un `viewerId` enviado por el cliente.
+
+`DELETE /follows/{userId}` elimina inmediatamente una relación `ACCEPTED` o
+`PENDING`, sin confirmación, y devuelve los contadores derivados después de la
+transacción: `viewerFollowingCount` y `targetFollowersCount`. La siguiente
+consulta a `feed-authors` deja de incluir al usuario eliminado.
+
+## Credencial entre servicios
+
+Social consulta la privacidad mediante `GET /internal/users/{userId}` de
+Identity. Para esa llamada debe configurarse `INTERNAL_API_KEY` con el mismo
+secreto que usa Identity; Social lo envía sólo en el header
+`X-Internal-Api-Key`. Si falta la variable, la operación falla cerrada con 503.

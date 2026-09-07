@@ -69,7 +69,8 @@ def test_unfollow_elimina_la_relacion(client):
     client.post(f"/follows/{followee_id}", headers=headers)
     delete_response = client.delete(f"/follows/{followee_id}", headers=headers)
 
-    assert delete_response.status_code == 204
+    assert delete_response.status_code == 200
+    assert delete_response.json()["following"] is False
 
     recreate_response = client.post(f"/follows/{followee_id}", headers=headers)
     assert recreate_response.status_code == 201

@@ -6,6 +6,7 @@ from fastapi import Header, HTTPException
 
 IDENTITY_SERVICE_URL = os.environ.get("IDENTITY_SERVICE_URL", "http://localhost:8080").rstrip("/")
 IDENTITY_SERVICE_TIMEOUT_MS = int(os.environ.get("IDENTITY_SERVICE_TIMEOUT_MS", "2000"))
+INTERNAL_API_KEY = os.environ.get("INTERNAL_API_KEY", "").strip()
 
 
 @dataclass
@@ -61,11 +62,19 @@ def _is_valid_context(payload: object) -> bool:
 
 async def get_user_privacy(user_id: str) -> bool:
     """Devuelve True si la cuenta de user_id es privada, False si es publica."""
+    if not INTERNAL_API_KEY:
+        raise HTTPException(
+            status_code=503, detail="Internal service credentials are not configured"
+        )
+
     timeout = IDENTITY_SERVICE_TIMEOUT_MS / 1000
 
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
-            response = await client.get(f"{IDENTITY_SERVICE_URL}/internal/users/{user_id}")
+            response = await client.get(
+                f"{IDENTITY_SERVICE_URL}/internal/users/{user_id}",
+                headers={"X-Internal-Api-Key": INTERNAL_API_KEY},
+            )
     except httpx.RequestError:
         raise HTTPException(status_code=503, detail="Identity service unavailable")
 
