@@ -1,5 +1,4 @@
 from datetime import datetime
-from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel
@@ -22,10 +21,3 @@ class UnfollowResponse(BaseModel):
     following: bool = False
     viewerFollowingCount: int
     targetFollowersCount: int
-
-
-class ProfileSocialResponse(BaseModel):
-    followersCount: int
-    followingCount: int
-    viewerFollowStatus: Literal["SELF", "NONE", "PENDING", "ACCEPTED"]
-    canViewPosts: bool

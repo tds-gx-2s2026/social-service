@@ -197,17 +197,6 @@ levanta él mismo, así el pipeline es autocontenido.
 - Secret `IDENTITY_SERVICE_PAT` configurado en **Settings → Secrets and variables → Actions**
   del repo, con un fine-grained PAT con permiso de solo lectura sobre `identity-service`.
 
-## Contrato social de perfil
-
-`GET /profiles/{userId}/social` requiere el Bearer del visitante. Devuelve
-`followersCount`, `followingCount`, `viewerFollowStatus` y `canViewPosts`.
-El viewer siempre se deriva del token validado. Una cuenta privada sólo habilita
-posts para su dueño o un follow `ACCEPTED`; `PENDING` no alcanza. Un bloqueo en
-cualquier dirección responde `404` para no revelar la existencia del perfil.
-
-Este endpoint no devuelve identidad ni publicaciones: esas fuentes de verdad
-siguen en Identity y Post.
-
 ## Contratos internos para Feed
 
 `GET /internal/feed-authors` recibe el mismo Bearer del usuario final y devuelve
