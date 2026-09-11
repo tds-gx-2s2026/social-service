@@ -89,7 +89,7 @@ async def get_user_privacy(user_id: str) -> bool:
     except ValueError:
         raise HTTPException(status_code=503, detail="Identity service returned an invalid response")
 
-    if not isinstance(payload, dict) or "isPrivate" not in payload:
+    if not isinstance(payload, dict) or not isinstance(payload.get("isPrivate"), bool):
         raise HTTPException(status_code=503, detail="Identity service returned an invalid response")
 
-    return bool(payload["isPrivate"])
+    return payload["isPrivate"]
