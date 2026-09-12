@@ -12,6 +12,7 @@ import httpx
 import pytest
 from fastapi import HTTPException
 
+from app import auth
 from app.auth import get_current_user, get_user_privacy
 
 
@@ -40,6 +41,11 @@ def _mock_client(response=None, raise_error=None):
     mock_client.__aenter__.return_value = mock_client
     mock_client.__aexit__.return_value = False
     return mock_client
+
+
+@pytest.fixture(autouse=True)
+def configured_internal_api_key(monkeypatch):
+    monkeypatch.setattr(auth, "INTERNAL_API_KEY", "unit-test-internal-api-key")
 
 
 async def test_get_current_user_sin_header_falla_401():
@@ -206,6 +212,22 @@ async def test_get_user_privacy_payload_sin_campo_503():
             await get_user_privacy("user-1")
 
     # Assert
+    assert exc.value.status_code == 503
+
+
+@pytest.mark.parametrize("invalid_is_private", [None, 0, 1, "", "false", [], {}])
+async def test_get_user_privacy_is_private_no_booleano_503(invalid_is_private):
+    stub_client = _mock_client(
+        response=FakeResponse(
+            status_code=200,
+            json_data={"id": "user-1", "isPrivate": invalid_is_private},
+        )
+    )
+
+    with patch("httpx.AsyncClient", return_value=stub_client):
+        with pytest.raises(HTTPException) as exc:
+            await get_user_privacy("user-1")
+
     assert exc.value.status_code == 503
 
 
