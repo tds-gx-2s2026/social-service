@@ -114,6 +114,10 @@ jobs:
         # from the environment.
         env:
           MAIL_HOST: mailhog
+          DB_NAME: ""
+          DB_USERNAME: ""
+          DB_PASSWORD: ""
+          DB_PORT: ""
         run: docker compose -f docker-compose.yml -f docker-compose.ci.yml up --build --wait
 
       - name: Wait for identity-service health
