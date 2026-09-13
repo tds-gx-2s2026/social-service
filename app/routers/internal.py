@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.auth import AuthenticatedContext, get_current_user
+from app.auth import AuthenticatedContext, get_current_user, verify_internal_service
 from app.database import get_db
 from app.models import Block, Follow, FollowStatus, UserStats
 
@@ -30,7 +30,11 @@ def _increment_counts(db: Session, follower_id: str, followee_id: str) -> None:
     )
 
 
-@router.post("/users/{user_id}/accept-pending-follows", status_code=200)
+@router.post(
+    "/users/{user_id}/accept-pending-follows",
+    status_code=200,
+    dependencies=[Depends(verify_internal_service)],
+)
 async def accept_all_pending(
     user_id: str,
     db: Session = Depends(get_db),

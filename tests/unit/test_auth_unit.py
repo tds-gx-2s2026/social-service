@@ -1,5 +1,5 @@
 """
-Unit tests para app/auth.py (get_current_user, get_user_privacy).
+Unit tests para app/auth.py (get_current_user, get_user_privacy, verify_internal_service).
 
 Aislamiento: se reemplaza httpx.AsyncClient (el colaborador real que le
 habla a Identity) por un Stub controlado (FakeResponse + AsyncMock), para
@@ -13,7 +13,7 @@ import pytest
 from fastapi import HTTPException
 
 from app import auth
-from app.auth import get_current_user, get_user_privacy
+from app.auth import get_current_user, get_user_privacy, verify_internal_service
 
 
 class FakeResponse:
@@ -243,6 +243,41 @@ async def test_get_user_privacy_devuelve_true():
 
     # Assert
     assert result is True
+
+
+async def test_verify_internal_service_sin_header_falla_401():
+    # Arrange: no se envia X-Internal-Api-Key
+    # Act
+    with pytest.raises(HTTPException) as exc:
+        await verify_internal_service(x_internal_api_key=None)
+    # Assert
+    assert exc.value.status_code == 401
+
+
+async def test_verify_internal_service_key_incorrecta_falla_401():
+    # Arrange: se envia una key que no coincide con la configurada
+    # Act
+    with pytest.raises(HTTPException) as exc:
+        await verify_internal_service(x_internal_api_key="clave-equivocada")
+    # Assert
+    assert exc.value.status_code == 401
+
+
+async def test_verify_internal_service_sin_key_configurada_falla_cerrado_503(monkeypatch):
+    # Arrange: el servicio no tiene INTERNAL_API_KEY configurada
+    monkeypatch.setattr(auth, "INTERNAL_API_KEY", "")
+
+    # Act
+    with pytest.raises(HTTPException) as exc:
+        await verify_internal_service(x_internal_api_key="cualquier-cosa")
+
+    # Assert
+    assert exc.value.status_code == 503
+
+
+async def test_verify_internal_service_key_correcta_no_lanza():
+    # Arrange / Act: no debe lanzar cuando la key coincide con la configurada
+    await verify_internal_service(x_internal_api_key="unit-test-internal-api-key")
 
 
 async def test_get_user_privacy_devuelve_false():
