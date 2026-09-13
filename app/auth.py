@@ -1,8 +1,16 @@
+import hmac
 import os
 from dataclasses import dataclass
 
 import httpx
+from dotenv import load_dotenv
 from fastapi import Header, HTTPException
+
+# Sin esto, estas constantes se leen con os.environ.get antes de que .env se
+# cargue: este módulo se importa antes que app.database (que es quien hace
+# load_dotenv()) en app/routers/follows.py, así que sin esta línea todas las
+# variables de acá abajo quedan pisadas por sus defaults hardcodeados.
+load_dotenv()
 
 IDENTITY_SERVICE_URL = os.environ.get("IDENTITY_SERVICE_URL", "http://localhost:8080").rstrip("/")
 IDENTITY_SERVICE_TIMEOUT_MS = int(os.environ.get("IDENTITY_SERVICE_TIMEOUT_MS", "2000"))
@@ -60,6 +68,19 @@ def _is_valid_context(payload: object) -> bool:
     )
 
 
+async def verify_internal_service(
+    x_internal_api_key: str | None = Header(default=None, alias="X-Internal-Api-Key"),
+) -> None:
+    """Exige que el llamante presente la misma API key interna que usan los servicios entre si."""
+    if not INTERNAL_API_KEY:
+        raise HTTPException(
+            status_code=503, detail="Internal service credentials are not configured"
+        )
+
+    if not x_internal_api_key or not hmac.compare_digest(x_internal_api_key, INTERNAL_API_KEY):
+        raise HTTPException(status_code=401, detail="Missing or invalid internal API key")
+
+
 async def get_user_privacy(user_id: str) -> bool:
     """Devuelve True si la cuenta de user_id es privada, False si es publica."""
     if not INTERNAL_API_KEY:
@@ -89,7 +110,7 @@ async def get_user_privacy(user_id: str) -> bool:
     except ValueError:
         raise HTTPException(status_code=503, detail="Identity service returned an invalid response")
 
-    if not isinstance(payload, dict) or "isPrivate" not in payload:
+    if not isinstance(payload, dict) or not isinstance(payload.get("isPrivate"), bool):
         raise HTTPException(status_code=503, detail="Identity service returned an invalid response")
 
-    return bool(payload["isPrivate"])
+    return payload["isPrivate"]

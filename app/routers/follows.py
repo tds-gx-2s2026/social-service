@@ -1,4 +1,4 @@
-from datetime import UTC
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -6,10 +6,40 @@ from sqlalchemy.orm import Session
 
 from app.auth import AuthenticatedContext, get_current_user, get_user_privacy
 from app.database import get_db
-from app.models import Follow, FollowStatus
+from app.models import Follow, FollowRequestLog, FollowStatus, UserStats
 from app.schemas import FollowResponse, UnfollowResponse
 
 router = APIRouter(prefix="/follows", tags=["follows"])
+
+RATE_LIMIT_MAX_REQUESTS = 50
+RATE_LIMIT_WINDOW = timedelta(hours=1)
+
+
+def _ensure_stats_row(db: Session, user_id: str) -> None:
+    exists = db.query(UserStats).filter(UserStats.user_id == user_id).first()
+    if exists is None:
+        db.add(UserStats(user_id=user_id))
+        db.flush()
+
+
+def _increment_counts(db: Session, follower_id: str, followee_id: str) -> None:
+    _ensure_stats_row(db, follower_id)
+    _ensure_stats_row(db, followee_id)
+    db.query(UserStats).filter(UserStats.user_id == follower_id).update(
+        {UserStats.following_count: UserStats.following_count + 1}
+    )
+    db.query(UserStats).filter(UserStats.user_id == followee_id).update(
+        {UserStats.followers_count: UserStats.followers_count + 1}
+    )
+
+
+def _decrement_counts(db: Session, follower_id: str, followee_id: str) -> None:
+    db.query(UserStats).filter(UserStats.user_id == follower_id).update(
+        {UserStats.following_count: UserStats.following_count - 1}
+    )
+    db.query(UserStats).filter(UserStats.user_id == followee_id).update(
+        {UserStats.followers_count: UserStats.followers_count - 1}
+    )
 
 
 @router.post("/{user_id}", response_model=FollowResponse, status_code=201)
@@ -31,6 +61,21 @@ async def create_follow(
     if existing is not None:
         return existing
 
+    window_start = datetime.now(UTC) - RATE_LIMIT_WINDOW
+    recent_requests = (
+        db.query(FollowRequestLog)
+        .filter(
+            FollowRequestLog.follower_id == follower_id,
+            FollowRequestLog.created_at > window_start,
+        )
+        .count()
+    )
+    if recent_requests >= RATE_LIMIT_MAX_REQUESTS:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many follow requests, try again later",
+        )
+
     is_private = await get_user_privacy(user_id)
     status = FollowStatus.PENDING if is_private else FollowStatus.ACCEPTED
 
@@ -40,11 +85,14 @@ async def create_follow(
         status=status,
     )
     if status == FollowStatus.ACCEPTED:
-        from datetime import datetime
-
         follow.accepted_at = datetime.now(UTC)
 
     db.add(follow)
+    db.add(FollowRequestLog(follower_id=follower_id))
+
+    if status == FollowStatus.ACCEPTED:
+        _increment_counts(db, follower_id, user_id)
+
     db.commit()
     db.refresh(follow)
     return follow
@@ -66,7 +114,12 @@ async def delete_follow(
     if existing is None:
         raise HTTPException(status_code=404, detail="Follow not found")
 
+    was_accepted = existing.status == FollowStatus.ACCEPTED
+
     db.delete(existing)
+    if was_accepted:
+        _decrement_counts(db, follower_id, user_id)
+
     db.commit()
     viewer_following_count = (
         db.query(Follow)

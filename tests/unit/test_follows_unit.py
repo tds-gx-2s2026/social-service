@@ -19,12 +19,13 @@ from fastapi.testclient import TestClient
 from app.auth import AuthenticatedContext, get_current_user
 from app.database import get_db
 from app.main import app
-from app.models import Follow, FollowStatus
+from app.models import Follow, FollowRequestLog, FollowStatus, UserStats
 
 
 @pytest.fixture
 def mock_db():
     db = MagicMock()
+    db.query.return_value.filter.return_value.count.return_value = 0
 
     def _simulate_refresh(obj):
         # Simula lo que haria Postgres al hacer INSERT: completar los
@@ -82,7 +83,10 @@ def test_crea_follow_accepted_para_cuenta_publica(client, mock_db):
     # Assert: se crea inmediatamente en estado ACCEPTED
     assert response.status_code == 201
     assert response.json()["status"] == FollowStatus.ACCEPTED.value
-    mock_db.add.assert_called_once()
+    added = [call.args[0] for call in mock_db.add.call_args_list]
+    assert sum(isinstance(item, Follow) for item in added) == 1
+    assert sum(isinstance(item, FollowRequestLog) for item in added) == 1
+    assert sum(isinstance(item, UserStats) for item in added) == 2
     mock_db.commit.assert_called_once()
 
 
@@ -98,6 +102,17 @@ def test_crea_follow_pending_para_cuenta_privada(client, mock_db):
     # Assert: queda pendiente de aprobacion
     assert response.status_code == 201
     assert response.json()["status"] == FollowStatus.PENDING.value
+
+
+def test_rechaza_la_solicitud_51_en_una_hora(client, mock_db):
+    mock_db.query.return_value.filter.return_value.first.return_value = None
+    mock_db.query.return_value.filter.return_value.count.return_value = 50
+
+    response = client.post(f"/follows/{uuid.uuid4()}")
+
+    assert response.status_code == 429
+    assert response.json()["detail"] == "Too many follow requests, try again later"
+    mock_db.add.assert_not_called()
 
 
 def test_no_duplica_follow_existente(client, mock_db):
