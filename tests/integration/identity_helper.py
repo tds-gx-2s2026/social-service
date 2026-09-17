@@ -52,14 +52,34 @@ def _fetch_verification_token(email: str) -> str:
         f"{MAILHOG_URL}/api/v2/search",
         params={"kind": "to", "query": email},
     )
-    response.raise_for_status()
-    items = response.json()["items"]
-    if not items:
-        raise RuntimeError(f"No se encontro mail de verificacion para {email}")
+    if response.status_code == 404:
+        # Desarrollo local usa Mailpit; CI levanta MailHog. Mailpit expone una API
+        # distinta pero el snippet contiene completo el link de verificación.
+        mailpit_response = httpx.get(f"{MAILHOG_URL}/api/v1/messages")
+        mailpit_response.raise_for_status()
+        messages = mailpit_response.json().get("messages", [])
+        message = next(
+            (
+                item
+                for item in messages
+                if any(recipient.get("Address") == email for recipient in item.get("To", []))
+            ),
+            None,
+        )
+        if message is None:
+            raise RuntimeError(f"No se encontro mail de verificacion para {email}")
+        body = message.get("Snippet", "")
+    else:
+        response.raise_for_status()
+        items = response.json()["items"]
+        if not items:
+            raise RuntimeError(f"No se encontro mail de verificacion para {email}")
+        raw_body = items[0]["Content"]["Body"]
+        body = quopri.decodestring(raw_body).decode("utf-8")
 
-    raw_body = items[0]["Content"]["Body"]
-    body = quopri.decodestring(raw_body).decode("utf-8")
     marker = "token="
+    if marker not in body:
+        raise RuntimeError(f"El mail de verificacion para {email} no contiene token")
     start = body.index(marker) + len(marker)
     end = body.find("\n", start)
     return body[start : end if end != -1 else None].strip()

@@ -5,7 +5,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
-from app.models import Block, Follow, FollowStatus, UserStats
+from app.follow_counts import FollowCounts
+from app.models import Block, Follow, FollowStatus
 from app.routers.profiles import profile_social
 
 
@@ -17,12 +18,16 @@ def test_perfil_publico_expone_contadores_y_permite_posts():
         followee_id=target,
         status=FollowStatus.ACCEPTED,
     )
-    stats = UserStats(user_id=target, followers_count=7, following_count=3)
     db = MagicMock()
     db.query.return_value.filter.return_value.first.side_effect = [None, accepted]
-    db.get.return_value = stats
 
-    with patch("app.routers.profiles.get_user_privacy", new=AsyncMock(return_value=False)):
+    with (
+        patch("app.routers.profiles.get_user_privacy", new=AsyncMock(return_value=False)),
+        patch(
+            "app.routers.profiles.follow_counts",
+            return_value=FollowCounts(followers=7, following=3),
+        ),
+    ):
         result = asyncio.run(profile_social(target, _context(viewer), db))
 
     assert result.followersCount == 7
@@ -36,9 +41,14 @@ def test_perfil_privado_no_seguido_oculta_posts():
     target = uuid.uuid4()
     db = MagicMock()
     db.query.return_value.filter.return_value.first.side_effect = [None, None]
-    db.get.return_value = None
 
-    with patch("app.routers.profiles.get_user_privacy", new=AsyncMock(return_value=True)):
+    with (
+        patch("app.routers.profiles.get_user_privacy", new=AsyncMock(return_value=True)),
+        patch(
+            "app.routers.profiles.follow_counts",
+            return_value=FollowCounts(followers=0, following=0),
+        ),
+    ):
         result = asyncio.run(profile_social(target, _context(viewer), db))
 
     assert result.viewerFollowStatus == "NONE"
@@ -51,9 +61,14 @@ def test_el_dueño_siempre_puede_ver_sus_posts():
     user_id = uuid.uuid4()
     db = MagicMock()
     db.query.return_value.filter.return_value.first.return_value = None
-    db.get.return_value = None
 
-    with patch("app.routers.profiles.get_user_privacy", new=AsyncMock(return_value=True)):
+    with (
+        patch("app.routers.profiles.get_user_privacy", new=AsyncMock(return_value=True)),
+        patch(
+            "app.routers.profiles.follow_counts",
+            return_value=FollowCounts(followers=0, following=0),
+        ),
+    ):
         result = asyncio.run(profile_social(user_id, _context(user_id), db))
 
     assert result.viewerFollowStatus == "SELF"
@@ -66,9 +81,14 @@ def test_follow_pendiente_no_habilita_posts_privados():
     pending = Follow(follower_id=viewer, followee_id=target, status=FollowStatus.PENDING)
     db = MagicMock()
     db.query.return_value.filter.return_value.first.side_effect = [None, pending]
-    db.get.return_value = None
 
-    with patch("app.routers.profiles.get_user_privacy", new=AsyncMock(return_value=True)):
+    with (
+        patch("app.routers.profiles.get_user_privacy", new=AsyncMock(return_value=True)),
+        patch(
+            "app.routers.profiles.follow_counts",
+            return_value=FollowCounts(followers=0, following=0),
+        ),
+    ):
         result = asyncio.run(profile_social(target, _context(viewer), db))
 
     assert result.viewerFollowStatus == "PENDING"

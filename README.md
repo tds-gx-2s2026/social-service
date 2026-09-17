@@ -208,6 +208,18 @@ cualquier dirección responde `404` para no revelar la existencia del perfil.
 Este endpoint no devuelve identidad ni publicaciones: esas fuentes de verdad
 siguen en Identity y Post.
 
+### Fuente de verdad de los contadores
+
+Las filas de `follows` con estado `ACCEPTED` son la única fuente de verdad de
+`followersCount` y `followingCount`. Los contadores se derivan al leer y nunca se
+persisten en paralelo, por lo que follow, unfollow, aceptación y cualquier limpieza
+de relaciones por bloqueo o eliminación de cuenta quedan reflejados en la siguiente
+consulta sin una segunda escritura que pueda fallar o producir valores negativos.
+
+La migración `c7d4e2a91f30` elimina la antigua proyección `user_stats` y conserva
+intactas las relaciones existentes. Por eso los datos previos se reconcilian
+automáticamente al desplegar: no hace falta recrear cuentas ni relaciones.
+
 ## Contratos internos para Feed
 
 `GET /internal/feed-authors` recibe el mismo Bearer del usuario final y devuelve

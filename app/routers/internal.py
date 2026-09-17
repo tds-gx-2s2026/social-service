@@ -7,27 +7,9 @@ from sqlalchemy.orm import Session
 
 from app.auth import AuthenticatedContext, get_current_user, verify_internal_service
 from app.database import get_db
-from app.models import Block, Follow, FollowStatus, UserStats
+from app.models import Block, Follow, FollowStatus
 
 router = APIRouter(prefix="/internal", tags=["internal"])
-
-
-def _ensure_stats_row(db: Session, user_id: str) -> None:
-    exists = db.query(UserStats).filter(UserStats.user_id == user_id).first()
-    if exists is None:
-        db.add(UserStats(user_id=user_id))
-        db.flush()
-
-
-def _increment_counts(db: Session, follower_id: str, followee_id: str) -> None:
-    _ensure_stats_row(db, follower_id)
-    _ensure_stats_row(db, followee_id)
-    db.query(UserStats).filter(UserStats.user_id == follower_id).update(
-        {UserStats.following_count: UserStats.following_count + 1}
-    )
-    db.query(UserStats).filter(UserStats.user_id == followee_id).update(
-        {UserStats.followers_count: UserStats.followers_count + 1}
-    )
 
 
 @router.post(
@@ -49,7 +31,6 @@ async def accept_all_pending(
     for follow in pending:
         follow.status = FollowStatus.ACCEPTED
         follow.accepted_at = now
-        _increment_counts(db, follow.follower_id, follow.followee_id)
 
     db.commit()
     return {"accepted": len(pending)}

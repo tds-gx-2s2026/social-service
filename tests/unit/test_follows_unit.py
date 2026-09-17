@@ -15,11 +15,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import IntegrityError
 
 from app.auth import AuthenticatedContext, get_current_user
 from app.database import get_db
 from app.main import app
-from app.models import Follow, FollowRequestLog, FollowStatus, UserStats
+from app.models import Follow, FollowRequestLog, FollowStatus
 
 
 @pytest.fixture
@@ -86,7 +87,6 @@ def test_crea_follow_accepted_para_cuenta_publica(client, mock_db):
     added = [call.args[0] for call in mock_db.add.call_args_list]
     assert sum(isinstance(item, Follow) for item in added) == 1
     assert sum(isinstance(item, FollowRequestLog) for item in added) == 1
-    assert sum(isinstance(item, UserStats) for item in added) == 2
     mock_db.commit.assert_called_once()
 
 
@@ -136,6 +136,42 @@ def test_no_duplica_follow_existente(client, mock_db):
     mock_db.add.assert_not_called()
 
 
+def test_follow_concurrente_devuelve_la_relacion_que_gano_la_unicidad(client, mock_db):
+    target_id = str(uuid.uuid4())
+    winner = Follow(
+        id=uuid.uuid4(),
+        follower_id=uuid.uuid4(),
+        followee_id=uuid.UUID(target_id),
+        status=FollowStatus.ACCEPTED,
+        created_at=datetime.now(UTC),
+    )
+    mock_db.query.return_value.filter.return_value.first.side_effect = [None, winner]
+    mock_db.commit.side_effect = IntegrityError("duplicate", {}, Exception("unique"))
+
+    with patch("app.routers.follows.get_user_privacy", return_value=False):
+        response = client.post(f"/follows/{target_id}")
+
+    assert response.status_code == 201
+    assert response.json()["id"] == str(winner.id)
+    mock_db.rollback.assert_called_once()
+
+
+def test_follow_no_oculta_un_error_de_integridad_ajeno_a_la_carrera(client, mock_db):
+    target_id = str(uuid.uuid4())
+    mock_db.query.return_value.filter.return_value.first.return_value = None
+    failure = IntegrityError("foreign key", {}, Exception("unexpected"))
+    mock_db.commit.side_effect = failure
+
+    with (
+        patch("app.routers.follows.get_user_privacy", return_value=False),
+        pytest.raises(IntegrityError) as caught,
+    ):
+        client.post(f"/follows/{target_id}")
+
+    assert caught.value is failure
+    mock_db.rollback.assert_called_once()
+
+
 def test_unfollow_devuelve_404_si_no_existe(client, mock_db):
     # Arrange: no hay ninguna relacion entre estos usuarios
     mock_db.query.return_value.filter.return_value.first.return_value = None
@@ -158,7 +194,7 @@ def test_unfollow_elimina_relacion_existente(client, mock_db):
         created_at=datetime.now(UTC),
     )
     mock_db.query.return_value.filter.return_value.first.return_value = existing_follow
-    mock_db.query.return_value.filter.return_value.count.side_effect = [3, 7]
+    mock_db.query.return_value.one.return_value = (3, 7)
     target_id = str(uuid.uuid4())
 
     # Act
