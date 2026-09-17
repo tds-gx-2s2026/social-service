@@ -1,7 +1,8 @@
 import uuid
 
 from app import auth
-from app.models import Follow, FollowStatus, UserStats
+from app.follow_counts import follow_counts
+from app.models import Follow, FollowStatus
 
 
 def _create_pending_follow(db_session, follower_id, followee_id):
@@ -24,7 +25,7 @@ def test_accept_pending_follows_sin_api_key_falla_401_y_no_muta_estado(
     assert response.status_code == 401
     follow = db_session.query(Follow).filter(Follow.followee_id == followee).one()
     assert follow.status == FollowStatus.PENDING
-    assert db_session.query(UserStats).filter(UserStats.user_id == followee).first() is None
+    assert follow_counts(db_session, followee).followers == 0
 
 
 def test_accept_pending_follows_con_api_key_incorrecta_falla_401_y_no_muta_estado(
@@ -56,7 +57,7 @@ def test_accept_pending_follows_sin_key_configurada_falla_cerrado_503(
     assert response.status_code == 503
 
 
-def test_accept_pending_follows_con_api_key_correcta_acepta_y_actualiza_contadores(
+def test_accept_pending_follows_con_api_key_correcta_acepta_y_actualiza_contadores_derivados(
     client, db_session, monkeypatch
 ):
     monkeypatch.setattr(auth, "INTERNAL_API_KEY", "service-secret")
@@ -74,7 +75,5 @@ def test_accept_pending_follows_con_api_key_correcta_acepta_y_actualiza_contador
     follow = db_session.query(Follow).filter(Follow.followee_id == followee).one()
     assert follow.status == FollowStatus.ACCEPTED
     assert follow.accepted_at is not None
-    followee_stats = db_session.query(UserStats).filter(UserStats.user_id == followee).one()
-    assert followee_stats.followers_count == 1
-    follower_stats = db_session.query(UserStats).filter(UserStats.user_id == follower).one()
-    assert follower_stats.following_count == 1
+    assert follow_counts(db_session, followee).followers == 1
+    assert follow_counts(db_session, follower).following == 1

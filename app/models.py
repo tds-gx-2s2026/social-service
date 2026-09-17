@@ -2,7 +2,7 @@ import enum
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import CheckConstraint, DateTime, Enum, Integer, UniqueConstraint
+from sqlalchemy import CheckConstraint, DateTime, Enum, Index, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -19,6 +19,16 @@ class Follow(Base):
     __table_args__ = (
         UniqueConstraint("follower_id", "followee_id", name="uq_follow_pair"),
         CheckConstraint("follower_id <> followee_id", name="ck_no_self_follow"),
+        Index(
+            "ix_follows_accepted_follower_id",
+            "follower_id",
+            postgresql_where=text("status = 'ACCEPTED'"),
+        ),
+        Index(
+            "ix_follows_accepted_followee_id",
+            "followee_id",
+            postgresql_where=text("status = 'ACCEPTED'"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -43,19 +53,6 @@ class Block(Base):
     blocked_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
-    )
-
-
-class UserStats(Base):
-    __tablename__ = "user_stats"
-
-    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
-    followers_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    following_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        default=lambda: datetime.now(UTC),
-        onupdate=lambda: datetime.now(UTC),
     )
 
 

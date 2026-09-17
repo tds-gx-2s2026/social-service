@@ -2,44 +2,19 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth import AuthenticatedContext, get_current_user, get_user_privacy
 from app.database import get_db
-from app.models import Follow, FollowRequestLog, FollowStatus, UserStats
+from app.follow_counts import follow_pair_counts
+from app.models import Follow, FollowRequestLog, FollowStatus
 from app.schemas import FollowResponse, UnfollowResponse
 
 router = APIRouter(prefix="/follows", tags=["follows"])
 
 RATE_LIMIT_MAX_REQUESTS = 50
 RATE_LIMIT_WINDOW = timedelta(hours=1)
-
-
-def _ensure_stats_row(db: Session, user_id: str) -> None:
-    exists = db.query(UserStats).filter(UserStats.user_id == user_id).first()
-    if exists is None:
-        db.add(UserStats(user_id=user_id))
-        db.flush()
-
-
-def _increment_counts(db: Session, follower_id: str, followee_id: str) -> None:
-    _ensure_stats_row(db, follower_id)
-    _ensure_stats_row(db, followee_id)
-    db.query(UserStats).filter(UserStats.user_id == follower_id).update(
-        {UserStats.following_count: UserStats.following_count + 1}
-    )
-    db.query(UserStats).filter(UserStats.user_id == followee_id).update(
-        {UserStats.followers_count: UserStats.followers_count + 1}
-    )
-
-
-def _decrement_counts(db: Session, follower_id: str, followee_id: str) -> None:
-    db.query(UserStats).filter(UserStats.user_id == follower_id).update(
-        {UserStats.following_count: UserStats.following_count - 1}
-    )
-    db.query(UserStats).filter(UserStats.user_id == followee_id).update(
-        {UserStats.followers_count: UserStats.followers_count - 1}
-    )
 
 
 @router.post("/{user_id}", response_model=FollowResponse, status_code=201)
@@ -90,10 +65,21 @@ async def create_follow(
     db.add(follow)
     db.add(FollowRequestLog(follower_id=follower_id))
 
-    if status == FollowStatus.ACCEPTED:
-        _increment_counts(db, follower_id, user_id)
-
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # Dos dispositivos pueden superar juntos el chequeo inicial. La unicidad
+        # de (follower, followee) decide la carrera y el perdedor responde con la
+        # relación ya creada, manteniendo POST idempotente en vez de devolver 500.
+        db.rollback()
+        concurrent = (
+            db.query(Follow)
+            .filter(Follow.follower_id == follower_id, Follow.followee_id == user_id)
+            .first()
+        )
+        if concurrent is None:
+            raise
+        return concurrent
     db.refresh(follow)
     return follow
 
@@ -114,30 +100,10 @@ async def delete_follow(
     if existing is None:
         raise HTTPException(status_code=404, detail="Follow not found")
 
-    was_accepted = existing.status == FollowStatus.ACCEPTED
-
     db.delete(existing)
-    if was_accepted:
-        _decrement_counts(db, follower_id, user_id)
-
     db.commit()
-    viewer_following_count = (
-        db.query(Follow)
-        .filter(
-            Follow.follower_id == follower_id,
-            Follow.status == FollowStatus.ACCEPTED,
-        )
-        .count()
-    )
-    target_followers_count = (
-        db.query(Follow)
-        .filter(
-            Follow.followee_id == user_id,
-            Follow.status == FollowStatus.ACCEPTED,
-        )
-        .count()
-    )
+    counts = follow_pair_counts(db, follower_id, user_id)
     return UnfollowResponse(
-        viewerFollowingCount=viewer_following_count,
-        targetFollowersCount=target_followers_count,
+        viewerFollowingCount=counts.viewer_following,
+        targetFollowersCount=counts.target_followers,
     )

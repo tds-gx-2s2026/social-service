@@ -6,7 +6,8 @@ from sqlalchemy.orm import Session
 
 from app.auth import AuthenticatedContext, get_current_user, get_user_privacy
 from app.database import get_db
-from app.models import Block, Follow, FollowStatus, UserStats
+from app.follow_counts import follow_counts
+from app.models import Block, Follow, FollowStatus
 from app.schemas import ProfileSocialResponse
 
 router = APIRouter(prefix="/profiles", tags=["profiles"])
@@ -47,7 +48,7 @@ async def profile_social(
             .first()
         )
 
-    stats = db.get(UserStats, user_id)
+    counts = follow_counts(db, user_id)
     is_private = await get_user_privacy(str(user_id))
     follow_status = (
         "SELF" if viewer_id == user_id else follow.status.value if follow is not None else "NONE"
@@ -59,8 +60,8 @@ async def profile_social(
     )
 
     return ProfileSocialResponse(
-        followersCount=stats.followers_count if stats else 0,
-        followingCount=stats.following_count if stats else 0,
+        followersCount=counts.followers,
+        followingCount=counts.following,
         viewerFollowStatus=follow_status,
         canViewPosts=can_view_posts,
     )

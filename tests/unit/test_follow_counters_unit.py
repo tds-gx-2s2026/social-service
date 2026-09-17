@@ -7,7 +7,7 @@ from app.models import Follow, FollowStatus
 from app.routers.internal import accept_all_pending
 
 
-def test_aceptar_pendientes_actualiza_estados_y_contadores_en_una_transaccion():
+def test_aceptar_pendientes_actualiza_estados_en_una_transaccion():
     target = uuid.uuid4()
     pending = [
         Follow(
@@ -27,7 +27,6 @@ def test_aceptar_pendientes_actualiza_estados_y_contadores_en_una_transaccion():
     ]
     db = MagicMock()
     db.query.return_value.filter.return_value.all.return_value = pending
-    db.query.return_value.filter.return_value.first.return_value = None
 
     result = asyncio.run(accept_all_pending(str(target), db))
 
@@ -35,15 +34,13 @@ def test_aceptar_pendientes_actualiza_estados_y_contadores_en_una_transaccion():
     assert all(follow.status == FollowStatus.ACCEPTED for follow in pending)
     assert all(follow.accepted_at is not None for follow in pending)
     assert db.commit.call_count == 1
-    assert db.query.return_value.filter.return_value.update.call_count == 4
 
 
-def test_aceptar_sin_pendientes_confirma_sin_modificar_contadores():
+def test_aceptar_sin_pendientes_confirma_sin_mutaciones_adicionales():
     db = MagicMock()
     db.query.return_value.filter.return_value.all.return_value = []
 
     result = asyncio.run(accept_all_pending(str(uuid.uuid4()), db))
 
     assert result == {"accepted": 0}
-    db.query.return_value.filter.return_value.update.assert_not_called()
     db.commit.assert_called_once()
