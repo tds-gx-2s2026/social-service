@@ -114,3 +114,47 @@ async def get_user_privacy(user_id: str) -> bool:
         raise HTTPException(status_code=503, detail="Identity service returned an invalid response")
 
     return payload["isPrivate"]
+
+
+async def get_profiles_batch(user_ids: list[str]) -> dict[str, dict]:
+    """Trae username/displayName/avatarUrl para varios ids en una sola llamada.
+
+    Los ids que Identity no devuelve (cuenta suspendida/eliminada) quedan
+    afuera del dict: el llamador es quien decide excluirlos del resultado.
+    """
+    if not INTERNAL_API_KEY:
+        raise HTTPException(
+            status_code=503, detail="Internal service credentials are not configured"
+        )
+
+    timeout = IDENTITY_SERVICE_TIMEOUT_MS / 1000
+
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.post(
+                f"{IDENTITY_SERVICE_URL}/internal/users/profiles",
+                json={"ids": user_ids},
+                headers={"X-Internal-Api-Key": INTERNAL_API_KEY},
+            )
+    except httpx.RequestError:
+        raise HTTPException(status_code=503, detail="Identity service unavailable")
+
+    if response.status_code != 200:
+        raise HTTPException(status_code=503, detail="Identity service unavailable")
+
+    try:
+        payload = response.json()
+    except ValueError:
+        raise HTTPException(status_code=503, detail="Identity service returned an invalid response")
+
+    if not isinstance(payload, list):
+        raise HTTPException(status_code=503, detail="Identity service returned an invalid response")
+
+    profiles: dict[str, dict] = {}
+    for entry in payload:
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+            raise HTTPException(
+                status_code=503, detail="Identity service returned an invalid response"
+            )
+        profiles[entry["id"]] = entry
+    return profiles

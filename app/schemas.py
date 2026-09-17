@@ -29,3 +29,16 @@ class ProfileSocialResponse(BaseModel):
     followingCount: int
     viewerFollowStatus: Literal["SELF", "NONE", "PENDING", "ACCEPTED"]
     canViewPosts: bool
+
+
+class FollowListItem(BaseModel):
+    id: UUID
+    username: str
+    displayName: str
+    avatarUrl: str | None
+    viewerFollowStatus: Literal["SELF", "NONE", "PENDING", "ACCEPTED"]
+
+
+class FollowListResponse(BaseModel):
+    items: list[FollowListItem]
+    nextCursor: str | None
