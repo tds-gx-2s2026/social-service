@@ -1,0 +1,25 @@
+# OJO: .dockerignore aplica al CONTEXTO de build, no a un Dockerfile en
+# particular. O sea que tambien afecta a `docker build -f Dockerfile.test .`, que
+# es como el CI arma la imagen de tests y que hace `COPY . .`.
+#
+# Por eso NO se puede ignorar tests/ aca: romperia los tres jobs del CI. La
+# imagen productiva ya deja los tests afuera por otra via, copiando solo lo que
+# necesita (COPY app ./app), en vez de excluirlos desde este archivo.
+
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.git/
+.DS_Store
+
+# Secretos locales. .env.example se mantiene porque es la plantilla versionada.
+.env
+.env.*
+!.env.example
+
+k8s/

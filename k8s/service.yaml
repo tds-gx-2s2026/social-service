@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: social-service # metadata.name es el DNS interno: el Gateway y post-service le pegan a http://social-service:8000 y CoreDNS lo resuelve a social-service.tds-group-2.svc.cluster.local dentro de tds-group-2.
+  namespace: tds-group-2
+  labels:
+    app: social-service
+spec:
+  type: ClusterIP
+  selector:
+    app: social-service
+  ports:
+    - port: 8000
+      targetPort: 8000
+      protocol: TCP
+      name: http

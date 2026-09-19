@@ -1,0 +1,9 @@
+# Configuración
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: social-service-config
+  namespace: tds-group-2
+data:
+  identity-service-url: "http://identity-service:8080"
+  identity-service-timeout-ms: "2000"
