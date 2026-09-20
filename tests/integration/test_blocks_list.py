@@ -105,6 +105,33 @@ def test_pagina_se_completa_cuando_identity_omite_perfiles(client, db_session):
     assert returned.isdisjoint({str(user_id) for user_id in omitted})
 
 
+def test_paginas_consecutivas_cubren_todas_las_filas_visibles(client, db_session):
+    # El relleno de pagina avanza el cursor fila por fila: si el corte de las 20
+    # cae en medio de un batch, la pagina siguiente tiene que arrancar justo ahi.
+    # Sin duplicados (fila servida dos veces) ni huecos (fila que nadie devuelve).
+    viewer = uuid.uuid4()
+    rows = _blocks(db_session, viewer, 25)
+    newest_first = list(reversed(rows))
+    omitted = [newest_first[0].blocked_id, newest_first[5].blocked_id]
+    visible = [str(row.blocked_id) for row in newest_first if row.blocked_id not in omitted]
+    app.dependency_overrides[get_current_user] = authenticated_as(viewer)
+
+    with _profiles_for(*omitted):
+        first = client.get("/blocks", headers=AUTH_HEADER).json()
+        assert len(first["items"]) == 20
+        assert first["nextCursor"] is not None
+
+        second = client.get(
+            "/blocks", params={"cursor": first["nextCursor"]}, headers=AUTH_HEADER
+        ).json()
+
+    returned = [item["id"] for item in first["items"]] + [item["id"] for item in second["items"]]
+    assert len(returned) == len(set(returned))
+    assert returned == visible
+    assert len(visible) == 23
+    assert second["nextCursor"] is None
+
+
 def test_cursor_invalido_devuelve_400(client):
     app.dependency_overrides[get_current_user] = authenticated_as(uuid.uuid4())
 
