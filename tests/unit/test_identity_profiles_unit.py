@@ -115,3 +115,35 @@ def test_assert_user_exists_acepta_200():
         ),
     ):
         assert asyncio.run(assert_user_exists(str(uuid.uuid4()))) is None
+
+
+def test_assert_user_exists_transporte_falla_es_503():
+    # Delega a get_user_privacy que maneja httpx.RequestError y devuelve 503.
+    client = MagicMock()
+    client.__aenter__ = AsyncMock(return_value=client)
+    client.__aexit__ = AsyncMock(return_value=False)
+    client.get = AsyncMock(side_effect=httpx.RequestError("boom"))
+
+    with (
+        patch("app.auth.INTERNAL_API_KEY", "key"),
+        patch("app.auth.httpx.AsyncClient", return_value=client),
+        pytest.raises(HTTPException) as error,
+    ):
+        asyncio.run(assert_user_exists(str(uuid.uuid4())))
+
+    assert error.value.status_code == 503
+
+
+def test_assert_user_exists_respuesta_500_es_503():
+    # Delega a get_user_privacy que convierte respuestas no-200/no-404 en 503.
+    with (
+        patch("app.auth.INTERNAL_API_KEY", "key"),
+        patch(
+            "app.auth.httpx.AsyncClient",
+            return_value=_client_returning(_response(500)),
+        ),
+        pytest.raises(HTTPException) as error,
+    ):
+        asyncio.run(assert_user_exists(str(uuid.uuid4())))
+
+    assert error.value.status_code == 503

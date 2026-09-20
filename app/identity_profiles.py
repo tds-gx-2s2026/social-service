@@ -71,19 +71,10 @@ async def get_profiles_batch(user_ids: list[str]) -> dict[str, dict]:
 
 
 async def assert_user_exists(user_id: str) -> None:
-    """404 si Identity no conoce al usuario; 503 si Identity no responde."""
-    api_key = _require_api_key()
+    """404 si Identity no conoce al usuario; 503 si Identity no responde.
 
-    try:
-        async with httpx.AsyncClient(timeout=_timeout()) as client:
-            response = await client.get(
-                f"{auth.IDENTITY_SERVICE_URL}/internal/users/{user_id}",
-                headers={"X-Internal-Api-Key": api_key},
-            )
-    except httpx.RequestError:
-        raise HTTPException(status_code=503, detail=_UNAVAILABLE)
-
-    if response.status_code == 404:
-        raise HTTPException(status_code=404, detail="User not found")
-    if response.status_code != 200:
-        raise HTTPException(status_code=503, detail=_UNAVAILABLE)
+    Delega a get_user_privacy para la verificación HTTP ya que ambas operaciones
+    consultan el mismo endpoint (/internal/users/{user_id}) con idéntica semántica
+    de errores. Descarta el valor booleano de privacidad devuelto.
+    """
+    await auth.get_user_privacy(user_id)
