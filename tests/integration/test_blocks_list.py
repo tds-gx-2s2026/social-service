@@ -105,6 +105,20 @@ def test_pagina_se_completa_cuando_identity_omite_perfiles(client, db_session):
     assert returned.isdisjoint({str(user_id) for user_id in omitted})
 
 
+def test_pagina_exactamente_llena_no_deja_cursor_muerto(client, db_session):
+    # Con 20 bloqueos justos no queda nada detras: un nextCursor no nulo le
+    # pinta a mobile un boton "ver mas" que solo trae una pagina vacia.
+    viewer = uuid.uuid4()
+    _blocks(db_session, viewer, 20)
+    app.dependency_overrides[get_current_user] = authenticated_as(viewer)
+
+    with _profiles_for():
+        body = client.get("/blocks", headers=AUTH_HEADER).json()
+
+    assert len(body["items"]) == 20
+    assert body["nextCursor"] is None
+
+
 def test_paginas_consecutivas_cubren_todas_las_filas_visibles(client, db_session):
     # El relleno de pagina avanza el cursor fila por fila: si el corte de las 20
     # cae en medio de un batch, la pagina siguiente tiene que arrancar justo ahi.

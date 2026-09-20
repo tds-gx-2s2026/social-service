@@ -140,7 +140,8 @@ async def list_blocks(
         batch = rows[:PAGE_SIZE]
         profiles = await get_profiles_batch([str(row.blocked_id) for row in batch])
 
-        for row in batch:
+        page_filled = False
+        for position, row in enumerate(batch):
             consumed_last = row
             profile = profiles.get(str(row.blocked_id))
             if profile is not None:
@@ -154,9 +155,14 @@ async def list_blocks(
                     )
                 )
             if len(items) == PAGE_SIZE:
+                # La pagina se llena sin filas visibles detras solo si ademas
+                # este era el ultimo row del batch y la query no vio mas: si no,
+                # un nextCursor nulo se comeria las filas que quedaron sin mirar.
+                page_filled = True
+                exhausted = not has_more and position == len(batch) - 1
                 break
 
-        if len(items) == PAGE_SIZE:
+        if page_filled:
             break
         if not has_more:
             exhausted = True
