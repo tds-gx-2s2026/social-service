@@ -29,3 +29,16 @@ class ProfileSocialResponse(BaseModel):
     followingCount: int
     viewerFollowStatus: Literal["SELF", "NONE", "PENDING", "ACCEPTED"]
     canViewPosts: bool
+
+
+class BlockResponse(BaseModel):
+    id: UUID
+    blocker_id: UUID
+    blocked_id: UUID
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class UnblockResponse(BaseModel):
+    blocked: bool = False
