@@ -1,3 +1,4 @@
+from datetime import datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -13,6 +14,25 @@ from app.models import Block, Follow
 from app.schemas import BlockListItem, BlockListResponse, BlockResponse, UnblockResponse
 
 router = APIRouter(prefix="/blocks", tags=["blocks"])
+
+
+PAGE_SIZE = 20
+# Tope de vueltas al rellenar la pagina: si Identity omite muchisimos perfiles
+# preferimos una pagina corta antes que barrer la tabla entera en un request.
+MAX_FILL_ROUNDS = 5
+
+
+def _page_query(db: Session, blocker_id: UUID, cursor_value: tuple[datetime, UUID] | None):
+    query = db.query(Block).filter(Block.blocker_id == blocker_id)
+    if cursor_value is not None:
+        cursor_time, cursor_id = cursor_value
+        query = query.filter(
+            or_(
+                Block.created_at < cursor_time,
+                and_(Block.created_at == cursor_time, Block.id < cursor_id),
+            )
+        )
+    return query.order_by(Block.created_at.desc(), Block.id.desc()).limit(PAGE_SIZE + 1)
 
 
 @router.post("/{user_id}", response_model=BlockResponse, status_code=201)
@@ -96,25 +116,6 @@ async def delete_block(
     db.delete(existing)
     db.commit()
     return UnblockResponse()
-
-
-PAGE_SIZE = 20
-# Tope de vueltas al rellenar la pagina: si Identity omite muchisimos perfiles
-# preferimos una pagina corta antes que barrer la tabla entera en un request.
-MAX_FILL_ROUNDS = 5
-
-
-def _page_query(db: Session, blocker_id: UUID, cursor_value):
-    query = db.query(Block).filter(Block.blocker_id == blocker_id)
-    if cursor_value is not None:
-        cursor_time, cursor_id = cursor_value
-        query = query.filter(
-            or_(
-                Block.created_at < cursor_time,
-                and_(Block.created_at == cursor_time, Block.id < cursor_id),
-            )
-        )
-    return query.order_by(Block.created_at.desc(), Block.id.desc()).limit(PAGE_SIZE + 1)
 
 
 @router.get("", response_model=BlockListResponse)
