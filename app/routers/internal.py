@@ -108,6 +108,9 @@ def blocked_ids(viewer_id: UUID, db: Session = Depends(get_db)):
         .limit(MAX_BLOCKED_IDS + 1)
         .all()
     )
+    # Cuenta filas, no ids distintos: un bloqueo mutuo son dos filas y un solo id,
+    # asi que el tope puede dispararse un poco antes. Identity usa el flag como
+    # "el filtrado es best-effort", asi que errar por exceso no rompe nada.
     truncated = len(rows) > MAX_BLOCKED_IDS
     ids = sorted(
         {
