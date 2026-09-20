@@ -1,0 +1,117 @@
+import asyncio
+import uuid
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+import pytest
+from fastapi import HTTPException
+
+from app.identity_profiles import assert_user_exists, get_profiles_batch
+
+
+def _response(status_code: int, payload=None):
+    response = MagicMock()
+    response.status_code = status_code
+    response.json.return_value = payload
+    return response
+
+
+def _client_returning(response):
+    client = MagicMock()
+    client.__aenter__ = AsyncMock(return_value=client)
+    client.__aexit__ = AsyncMock(return_value=False)
+    client.post = AsyncMock(return_value=response)
+    client.get = AsyncMock(return_value=response)
+    return client
+
+
+def test_lista_vacia_no_llama_a_identity():
+    # El contrato de Identity exige @NotEmpty: pedirle cero ids seria un 400.
+    with patch("app.identity_profiles.httpx.AsyncClient") as client:
+        assert asyncio.run(get_profiles_batch([])) == {}
+
+    client.assert_not_called()
+
+
+def test_devuelve_perfiles_indexados_por_id():
+    user_id = str(uuid.uuid4())
+    payload = [
+        {
+            "id": user_id,
+            "username": "@ana",
+            "displayName": "Ana",
+            "avatarUrl": "http://x/a.png",
+            "isPrivate": False,
+        }
+    ]
+
+    with (
+        patch("app.identity_profiles.auth.INTERNAL_API_KEY", "key"),
+        patch(
+            "app.identity_profiles.httpx.AsyncClient",
+            return_value=_client_returning(_response(200, payload)),
+        ),
+    ):
+        profiles = asyncio.run(get_profiles_batch([user_id]))
+
+    assert profiles[user_id]["username"] == "@ana"
+
+
+def test_perfil_sin_username_es_503_y_no_keyerror():
+    # Regresion del hallazgo P2 del review de PR #14: un 200 malformado
+    # terminaba en KeyError -> 500 al consumir profile["username"].
+    user_id = str(uuid.uuid4())
+
+    with (
+        patch("app.identity_profiles.auth.INTERNAL_API_KEY", "key"),
+        patch(
+            "app.identity_profiles.httpx.AsyncClient",
+            return_value=_client_returning(_response(200, [{"id": user_id}])),
+        ),
+        pytest.raises(HTTPException) as error,
+    ):
+        asyncio.run(get_profiles_batch([user_id]))
+
+    assert error.value.status_code == 503
+
+
+def test_identity_caido_es_503():
+    user_id = str(uuid.uuid4())
+    client = MagicMock()
+    client.__aenter__ = AsyncMock(return_value=client)
+    client.__aexit__ = AsyncMock(return_value=False)
+    client.post = AsyncMock(side_effect=httpx.RequestError("boom"))
+
+    with (
+        patch("app.identity_profiles.auth.INTERNAL_API_KEY", "key"),
+        patch("app.identity_profiles.httpx.AsyncClient", return_value=client),
+        pytest.raises(HTTPException) as error,
+    ):
+        asyncio.run(get_profiles_batch([user_id]))
+
+    assert error.value.status_code == 503
+
+
+def test_assert_user_exists_propaga_404():
+    with (
+        patch("app.identity_profiles.auth.INTERNAL_API_KEY", "key"),
+        patch(
+            "app.identity_profiles.httpx.AsyncClient",
+            return_value=_client_returning(_response(404)),
+        ),
+        pytest.raises(HTTPException) as error,
+    ):
+        asyncio.run(assert_user_exists(str(uuid.uuid4())))
+
+    assert error.value.status_code == 404
+
+
+def test_assert_user_exists_acepta_200():
+    with (
+        patch("app.identity_profiles.auth.INTERNAL_API_KEY", "key"),
+        patch(
+            "app.identity_profiles.httpx.AsyncClient",
+            return_value=_client_returning(_response(200, {"isPrivate": False})),
+        ),
+    ):
+        assert asyncio.run(assert_user_exists(str(uuid.uuid4()))) is None
