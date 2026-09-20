@@ -65,6 +65,31 @@ def test_bloquear_dos_veces_es_idempotente(client, db_session):
     assert db_session.query(Block).count() == 1
 
 
+def test_rebloquear_limpia_un_follow_que_sobrevivio_al_bloqueo(client, db_session):
+    # Estado que solo deja la carrera entre POST /blocks y POST /follows: bloqueo
+    # y follow vivos a la vez. Volver a bloquear es lo que hace el usuario al
+    # notarlo, asi que el borrado corre tambien en el camino idempotente.
+    blocker, target = uuid.uuid4(), uuid.uuid4()
+    db_session.add_all(
+        [
+            Block(blocker_id=blocker, blocked_id=target),
+            Follow(follower_id=target, followee_id=blocker, status=FollowStatus.ACCEPTED),
+        ]
+    )
+    db_session.commit()
+    previo = db_session.query(Block).one().id
+    app.dependency_overrides[get_current_user] = authenticated_as(blocker)
+
+    with _exists():
+        response = client.post(f"/blocks/{target}", headers=AUTH_HEADER)
+
+    assert response.status_code == 201
+    assert response.json()["id"] == str(previo)
+    db_session.expire_all()
+    assert db_session.query(Block).count() == 1
+    assert db_session.query(Follow).count() == 0
+
+
 def test_no_se_puede_bloquear_a_si_mismo(client):
     blocker = uuid.uuid4()
     app.dependency_overrides[get_current_user] = authenticated_as(blocker)
@@ -94,6 +119,31 @@ def test_bloquear_requiere_bearer(client):
     response = client.post(f"/blocks/{uuid.uuid4()}")
 
     assert response.status_code == 401
+
+
+def test_un_bloqueo_durante_el_lookup_de_privacidad_corta_el_follow(client, db_session):
+    # get_user_privacy es una ida y vuelta HTTP con la transaccion abierta. El
+    # side_effect confirma el bloqueo justo ahi, que es exactamente lo que hace
+    # el otro usuario en la carrera: sin el re-chequeo tardio el INSERT pasaba y
+    # quedaban bloqueo y follow vivos a la vez.
+    follower, target = uuid.uuid4(), uuid.uuid4()
+    app.dependency_overrides[get_current_user] = authenticated_as(follower)
+
+    async def bloquear_durante_el_await(_user_id):
+        db_session.add(Block(blocker_id=target, blocked_id=follower))
+        db_session.commit()
+        return False
+
+    with patch(
+        "app.routers.follows.get_user_privacy",
+        new=AsyncMock(side_effect=bloquear_durante_el_await),
+    ):
+        response = client.post(f"/follows/{target}", headers=AUTH_HEADER)
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "User not found"
+    db_session.expire_all()
+    assert db_session.query(Follow).count() == 0
 
 
 def test_desbloquear_elimina_el_bloqueo(client, db_session):

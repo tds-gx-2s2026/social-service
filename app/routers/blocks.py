@@ -34,19 +34,26 @@ async def create_block(
     existing = (
         db.query(Block).filter(Block.blocker_id == blocker_id, Block.blocked_id == user_id).first()
     )
-    if existing is not None:
-        return existing
 
-    await assert_user_exists(str(user_id))
+    if existing is None:
+        await assert_user_exists(str(user_id))
 
     # CA.3: cae la relacion en cualquier direccion y en cualquier estado. Una
     # solicitud PENDING viva dejaria al bloqueado volver a entrar aceptandola.
+    # Corre tambien cuando el bloqueo ya existia: si una carrera contra POST
+    # /follows dejo un follow vivo junto al bloqueo, volver a bloquear -lo
+    # primero que hace el usuario al notarlo- es el unico camino de saneo, y el
+    # DELETE es idempotente asi que cuesta una sentencia de mas.
     db.query(Follow).filter(
         or_(
             and_(Follow.follower_id == blocker_id, Follow.followee_id == user_id),
             and_(Follow.follower_id == user_id, Follow.followee_id == blocker_id),
         )
     ).delete(synchronize_session=False)
+
+    if existing is not None:
+        db.commit()
+        return existing
 
     block = Block(blocker_id=blocker_id, blocked_id=user_id)
     db.add(block)

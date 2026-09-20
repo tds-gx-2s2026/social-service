@@ -18,6 +18,20 @@ RATE_LIMIT_MAX_REQUESTS = 50
 RATE_LIMIT_WINDOW = timedelta(hours=1)
 
 
+def _pair_is_blocked(db: Session, follower_id: str, user_id: str) -> bool:
+    return (
+        db.query(Block.id)
+        .filter(
+            or_(
+                and_(Block.blocker_id == follower_id, Block.blocked_id == user_id),
+                and_(Block.blocker_id == user_id, Block.blocked_id == follower_id),
+            )
+        )
+        .first()
+        is not None
+    )
+
+
 @router.post("/{user_id}", response_model=FollowResponse, status_code=201)
 async def create_follow(
     user_id: str,
@@ -32,17 +46,7 @@ async def create_follow(
     # Un bloqueo en cualquier direccion hace al otro usuario indistinguible de
     # uno inexistente (CA.4). Va antes del lookup de follow para no filtrar por
     # timing si la relacion existia de antes.
-    blocked = (
-        db.query(Block)
-        .filter(
-            or_(
-                and_(Block.blocker_id == follower_id, Block.blocked_id == user_id),
-                and_(Block.blocker_id == user_id, Block.blocked_id == follower_id),
-            )
-        )
-        .first()
-    )
-    if blocked is not None:
+    if _pair_is_blocked(db, follower_id, user_id):
         raise HTTPException(status_code=404, detail="User not found")
 
     existing = (
@@ -78,6 +82,14 @@ async def create_follow(
     )
     if status == FollowStatus.ACCEPTED:
         follow.accepted_at = datetime.now(UTC)
+
+    # get_user_privacy es una ida y vuelta HTTP a identity con la transaccion ya
+    # abierta: bajo READ COMMITTED un bloqueo confirmado durante esa espera no lo
+    # vio el chequeo de arriba, y su propio DELETE de follows corrio antes de que
+    # esta fila existiera, dejando bloqueo y follow vivos a la vez (CA.3). Volver
+    # a chequear aca achica la ventana a lo que tarda el INSERT.
+    if _pair_is_blocked(db, follower_id, user_id):
+        raise HTTPException(status_code=404, detail="User not found")
 
     db.add(follow)
     db.add(FollowRequestLog(follower_id=follower_id))
