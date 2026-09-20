@@ -239,3 +239,17 @@ Social consulta la privacidad mediante `GET /internal/users/{userId}` de
 Identity. Para esa llamada debe configurarse `INTERNAL_API_KEY` con el mismo
 secreto que usa Identity; Social lo envía sólo en el header
 `X-Internal-Api-Key`. Si falta la variable, la operación falla cerrada con 503.
+
+## Bloqueo de usuarios
+
+| Método | Ruta | Auth | Descripción |
+|---|---|---|---|
+| POST | `/blocks/{userId}` | Bearer | Bloquea al usuario y elimina los follows entre ambos, en las dos direcciones y en cualquier estado. Idempotente. `400` si es uno mismo, `404` si el usuario no existe. |
+| DELETE | `/blocks/{userId}` | Bearer | Levanta el bloqueo propio. No restaura los follows eliminados. `404` si no existía. |
+| GET | `/blocks?cursor=` | Bearer | Lista paginada (20) de bloqueados, hidratada contra Identity. |
+| GET | `/internal/users/{viewerId}/blocked-ids` | `X-Internal-Api-Key` | Set bidireccional de ids bloqueados del viewer. Lo consume identity-service para filtrar `GET /users/search`. Tope de 1000 ids, con `truncated: true` al superarlo. |
+
+Un bloqueo en cualquier dirección hace que el otro usuario responda `404` en
+`GET /profiles/{id}/social` y en `POST /follows/{id}`, y lo excluye de
+`/internal/feed-authors`. El usuario bloqueado nunca recibe una notificación
+(CA.1): social no publica ningún evento de bloqueo.
