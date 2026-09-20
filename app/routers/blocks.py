@@ -9,7 +9,7 @@ from app.auth import AuthenticatedContext, get_current_user
 from app.database import get_db
 from app.identity_profiles import assert_user_exists
 from app.models import Block, Follow
-from app.schemas import BlockResponse
+from app.schemas import BlockResponse, UnblockResponse
 
 router = APIRouter(prefix="/blocks", tags=["blocks"])
 
@@ -68,3 +68,23 @@ async def create_block(
 
     db.refresh(block)
     return block
+
+
+@router.delete("/{user_id}", response_model=UnblockResponse)
+async def delete_block(
+    user_id: UUID,
+    current_user: AuthenticatedContext = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Levanta el bloqueo propio. No restaura los follows que CA.3 elimino."""
+    blocker_id = UUID(current_user.sub)
+
+    existing = (
+        db.query(Block).filter(Block.blocker_id == blocker_id, Block.blocked_id == user_id).first()
+    )
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Block not found")
+
+    db.delete(existing)
+    db.commit()
+    return UnblockResponse()

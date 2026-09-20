@@ -94,3 +94,64 @@ def test_bloquear_requiere_bearer(client):
     response = client.post(f"/blocks/{uuid.uuid4()}")
 
     assert response.status_code == 401
+
+
+def test_desbloquear_elimina_el_bloqueo(client, db_session):
+    blocker, target = uuid.uuid4(), uuid.uuid4()
+    db_session.add(Block(blocker_id=blocker, blocked_id=target))
+    db_session.commit()
+    app.dependency_overrides[get_current_user] = authenticated_as(blocker)
+
+    response = client.delete(f"/blocks/{target}", headers=AUTH_HEADER)
+
+    assert response.status_code == 200
+    assert response.json() == {"blocked": False}
+    assert db_session.query(Block).count() == 0
+
+
+def test_desbloquear_no_restaura_los_follows(client, db_session):
+    # CA.3 elimina la relacion; el desbloqueo no la resucita, volver a seguir
+    # tiene que ser una accion deliberada del usuario. Se bloquea por la API
+    # para que los follows existan antes y los borre el propio bloqueo.
+    blocker, target = uuid.uuid4(), uuid.uuid4()
+    db_session.add_all(
+        [
+            Follow(follower_id=blocker, followee_id=target, status=FollowStatus.ACCEPTED),
+            Follow(follower_id=target, followee_id=blocker, status=FollowStatus.ACCEPTED),
+        ]
+    )
+    db_session.commit()
+    app.dependency_overrides[get_current_user] = authenticated_as(blocker)
+
+    with _exists():
+        assert client.post(f"/blocks/{target}", headers=AUTH_HEADER).status_code == 201
+    db_session.expire_all()
+    assert db_session.query(Follow).count() == 0
+
+    assert client.delete(f"/blocks/{target}", headers=AUTH_HEADER).status_code == 200
+
+    db_session.expire_all()
+    assert db_session.query(Follow).count() == 0
+    assert db_session.query(Block).count() == 0
+
+
+def test_desbloquear_sin_bloqueo_previo_devuelve_404(client):
+    blocker, target = uuid.uuid4(), uuid.uuid4()
+    app.dependency_overrides[get_current_user] = authenticated_as(blocker)
+
+    response = client.delete(f"/blocks/{target}", headers=AUTH_HEADER)
+
+    assert response.status_code == 404
+
+
+def test_desbloquear_solo_afecta_al_bloqueo_propio(client, db_session):
+    # Un bloqueo en la direccion contraria no es mio y no puedo levantarlo.
+    viewer, other = uuid.uuid4(), uuid.uuid4()
+    db_session.add(Block(blocker_id=other, blocked_id=viewer))
+    db_session.commit()
+    app.dependency_overrides[get_current_user] = authenticated_as(viewer)
+
+    response = client.delete(f"/blocks/{other}", headers=AUTH_HEADER)
+
+    assert response.status_code == 404
+    assert db_session.query(Block).count() == 1
