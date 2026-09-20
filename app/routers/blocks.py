@@ -6,10 +6,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth import AuthenticatedContext, get_current_user
+from app.cursors import decode_cursor, encode_cursor
 from app.database import get_db
-from app.identity_profiles import assert_user_exists
+from app.identity_profiles import assert_user_exists, get_profiles_batch
 from app.models import Block, Follow
-from app.schemas import BlockResponse, UnblockResponse
+from app.schemas import BlockListItem, BlockListResponse, BlockResponse, UnblockResponse
 
 router = APIRouter(prefix="/blocks", tags=["blocks"])
 
@@ -88,3 +89,83 @@ async def delete_block(
     db.delete(existing)
     db.commit()
     return UnblockResponse()
+
+
+PAGE_SIZE = 20
+# Tope de vueltas al rellenar la pagina: si Identity omite muchisimos perfiles
+# preferimos una pagina corta antes que barrer la tabla entera en un request.
+MAX_FILL_ROUNDS = 5
+
+
+def _page_query(db: Session, blocker_id: UUID, cursor_value):
+    query = db.query(Block).filter(Block.blocker_id == blocker_id)
+    if cursor_value is not None:
+        cursor_time, cursor_id = cursor_value
+        query = query.filter(
+            or_(
+                Block.created_at < cursor_time,
+                and_(Block.created_at == cursor_time, Block.id < cursor_id),
+            )
+        )
+    return query.order_by(Block.created_at.desc(), Block.id.desc()).limit(PAGE_SIZE + 1)
+
+
+@router.get("", response_model=BlockListResponse)
+async def list_blocks(
+    cursor: str | None = None,
+    current_user: AuthenticatedContext = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Lista de bloqueados del usuario, hidratada contra Identity (CA.2).
+
+    Social guarda solo UUIDs (spike #64), asi que el nombre y el avatar salen
+    de Identity. Si Identity omite un id (cuenta eliminada o suspendida) la
+    fila se descarta y la pagina se completa con la siguiente, para no devolver
+    paginas cortas teniendo filas visibles de sobra.
+    """
+    blocker_id = UUID(current_user.sub)
+    cursor_value = decode_cursor(cursor)
+
+    items: list[BlockListItem] = []
+    consumed_last: Block | None = None
+    exhausted = False
+
+    for _ in range(MAX_FILL_ROUNDS):
+        rows = _page_query(db, blocker_id, cursor_value).all()
+        if not rows:
+            exhausted = True
+            break
+
+        has_more = len(rows) > PAGE_SIZE
+        batch = rows[:PAGE_SIZE]
+        profiles = await get_profiles_batch([str(row.blocked_id) for row in batch])
+
+        for row in batch:
+            consumed_last = row
+            profile = profiles.get(str(row.blocked_id))
+            if profile is not None:
+                items.append(
+                    BlockListItem(
+                        id=row.blocked_id,
+                        username=profile["username"],
+                        displayName=profile["displayName"],
+                        avatarUrl=profile.get("avatarUrl"),
+                        blockedAt=row.created_at,
+                    )
+                )
+            if len(items) == PAGE_SIZE:
+                break
+
+        if len(items) == PAGE_SIZE:
+            break
+        if not has_more:
+            exhausted = True
+            break
+        cursor_value = (consumed_last.created_at, consumed_last.id)
+
+    next_cursor = (
+        None
+        if exhausted or consumed_last is None
+        else encode_cursor(consumed_last.created_at, consumed_last.id)
+    )
+    return BlockListResponse(items=items, nextCursor=next_cursor)

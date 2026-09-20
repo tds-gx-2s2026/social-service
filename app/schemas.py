@@ -42,3 +42,16 @@ class BlockResponse(BaseModel):
 
 class UnblockResponse(BaseModel):
     blocked: bool = False
+
+
+class BlockListItem(BaseModel):
+    id: UUID
+    username: str
+    displayName: str
+    avatarUrl: str | None
+    blockedAt: datetime
+
+
+class BlockListResponse(BaseModel):
+    items: list[BlockListItem]
+    nextCursor: str | None
