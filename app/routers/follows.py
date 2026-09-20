@@ -2,13 +2,14 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import and_, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth import AuthenticatedContext, get_current_user, get_user_privacy
 from app.database import get_db
 from app.follow_counts import follow_pair_counts
-from app.models import Follow, FollowRequestLog, FollowStatus
+from app.models import Block, Follow, FollowRequestLog, FollowStatus
 from app.schemas import FollowResponse, UnfollowResponse
 
 router = APIRouter(prefix="/follows", tags=["follows"])
@@ -27,6 +28,22 @@ async def create_follow(
 
     if follower_id == user_id:
         raise HTTPException(status_code=400, detail="Cannot follow yourself")
+
+    # Un bloqueo en cualquier direccion hace al otro usuario indistinguible de
+    # uno inexistente (CA.4). Va antes del lookup de follow para no filtrar por
+    # timing si la relacion existia de antes.
+    blocked = (
+        db.query(Block)
+        .filter(
+            or_(
+                and_(Block.blocker_id == follower_id, Block.blocked_id == user_id),
+                and_(Block.blocker_id == user_id, Block.blocked_id == follower_id),
+            )
+        )
+        .first()
+    )
+    if blocked is not None:
+        raise HTTPException(status_code=404, detail="User not found")
 
     existing = (
         db.query(Follow)
