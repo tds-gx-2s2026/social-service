@@ -87,6 +87,25 @@ def test_bloqueo_en_cualquier_direccion_devuelve_404(client, mock_db):
     mock_db.add.assert_not_called()
 
 
+def test_bloqueo_que_aparece_despues_del_await_devuelve_404(client, mock_db):
+    # Arrange: el primer chequeo no ve bloqueo y tampoco hay follow previo, pero
+    # el bloqueo se confirma mientras corre el await a Identity. side_effect:
+    # bloqueo inicial (None), follow existente (None), re-chequeo (Block).
+    aparecido = Block(id=uuid.uuid4(), blocker_id=uuid.uuid4(), blocked_id=uuid.uuid4())
+    mock_db.query.return_value.filter.return_value.first.side_effect = [None, None, aparecido]
+    target_id = str(uuid.uuid4())
+
+    # Act
+    with patch("app.routers.follows.get_user_privacy", return_value=False):
+        response = client.post(f"/follows/{target_id}")
+
+    # Assert: mismo 404 que el chequeo temprano y no se inserta la fila que
+    # habria quedado viva junto al bloqueo.
+    assert response.status_code == 404
+    assert response.json()["detail"] == "User not found"
+    mock_db.add.assert_not_called()
+
+
 def test_crea_follow_accepted_para_cuenta_publica(client, mock_db):
     # Arrange: no existe follow previo; Identity dice que la cuenta es publica
     mock_db.query.return_value.filter.return_value.first.return_value = None
@@ -163,8 +182,9 @@ def test_follow_concurrente_devuelve_la_relacion_que_gano_la_unicidad(client, mo
         created_at=datetime.now(UTC),
     )
     # side_effect: chequeo de bloqueo (None), lookup de follow existente (None),
-    # y el lookup post-IntegrityError que revela al ganador de la carrera.
-    mock_db.query.return_value.filter.return_value.first.side_effect = [None, None, winner]
+    # el re-chequeo de bloqueo posterior al await de privacidad (None), y el
+    # lookup post-IntegrityError que revela al ganador de la carrera.
+    mock_db.query.return_value.filter.return_value.first.side_effect = [None, None, None, winner]
     mock_db.commit.side_effect = IntegrityError("duplicate", {}, Exception("unique"))
 
     with patch("app.routers.follows.get_user_privacy", return_value=False):
