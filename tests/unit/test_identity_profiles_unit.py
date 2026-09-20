@@ -215,10 +215,12 @@ def test_identity_caido_es_503():
 
 
 def test_assert_user_exists_propaga_404():
+    # El seam es app.auth: assert_user_exists delega en get_user_privacy y la
+    # llamada HTTP sale de ese modulo, no de identity_profiles.
     with (
-        patch("app.identity_profiles.auth.INTERNAL_API_KEY", "key"),
+        patch("app.auth.INTERNAL_API_KEY", "key"),
         patch(
-            "app.identity_profiles.httpx.AsyncClient",
+            "app.auth.httpx.AsyncClient",
             return_value=_client_returning(_response(404)),
         ),
         pytest.raises(HTTPException) as error,
@@ -230,9 +232,9 @@ def test_assert_user_exists_propaga_404():
 
 def test_assert_user_exists_acepta_200():
     with (
-        patch("app.identity_profiles.auth.INTERNAL_API_KEY", "key"),
+        patch("app.auth.INTERNAL_API_KEY", "key"),
         patch(
-            "app.identity_profiles.httpx.AsyncClient",
+            "app.auth.httpx.AsyncClient",
             return_value=_client_returning(_response(200, {"isPrivate": False})),
         ),
     ):
