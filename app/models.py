@@ -46,6 +46,12 @@ class Block(Base):
     __table_args__ = (
         UniqueConstraint("blocker_id", "blocked_id", name="uq_block_pair"),
         CheckConstraint("blocker_id <> blocked_id", name="ck_no_self_block"),
+        Index(
+            "ix_blocks_blocker_created",
+            "blocker_id",
+            text("created_at DESC"),
+            text("id DESC"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)

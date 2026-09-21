@@ -20,7 +20,7 @@ from sqlalchemy.exc import IntegrityError
 from app.auth import AuthenticatedContext, get_current_user
 from app.database import get_db
 from app.main import app
-from app.models import Follow, FollowRequestLog, FollowStatus
+from app.models import Block, Follow, FollowRequestLog, FollowStatus
 
 
 @pytest.fixture
@@ -70,6 +70,40 @@ def test_rechaza_seguirse_a_uno_mismo(client, mock_db):
     # Assert
     assert response.status_code == 400
     assert response.json()["detail"] == "Cannot follow yourself"
+
+
+def test_bloqueo_en_cualquier_direccion_devuelve_404(client, mock_db):
+    # Arrange: el lookup de bloqueo (primera llamada a first) encuentra un Block
+    existing_block = Block(id=uuid.uuid4(), blocker_id=uuid.uuid4(), blocked_id=uuid.uuid4())
+    mock_db.query.return_value.filter.return_value.first.return_value = existing_block
+    target_id = str(uuid.uuid4())
+
+    # Act
+    response = client.post(f"/follows/{target_id}")
+
+    # Assert: 404 y no 403, para no delatar el bloqueo; no se crea nada
+    assert response.status_code == 404
+    assert response.json()["detail"] == "User not found"
+    mock_db.add.assert_not_called()
+
+
+def test_bloqueo_que_aparece_despues_del_await_devuelve_404(client, mock_db):
+    # Arrange: el primer chequeo no ve bloqueo y tampoco hay follow previo, pero
+    # el bloqueo se confirma mientras corre el await a Identity. side_effect:
+    # bloqueo inicial (None), follow existente (None), re-chequeo (Block).
+    aparecido = Block(id=uuid.uuid4(), blocker_id=uuid.uuid4(), blocked_id=uuid.uuid4())
+    mock_db.query.return_value.filter.return_value.first.side_effect = [None, None, aparecido]
+    target_id = str(uuid.uuid4())
+
+    # Act
+    with patch("app.routers.follows.get_user_privacy", return_value=False):
+        response = client.post(f"/follows/{target_id}")
+
+    # Assert: mismo 404 que el chequeo temprano y no se inserta la fila que
+    # habria quedado viva junto al bloqueo.
+    assert response.status_code == 404
+    assert response.json()["detail"] == "User not found"
+    mock_db.add.assert_not_called()
 
 
 def test_crea_follow_accepted_para_cuenta_publica(client, mock_db):
@@ -124,7 +158,9 @@ def test_no_duplica_follow_existente(client, mock_db):
         status=FollowStatus.ACCEPTED,
         created_at=datetime.now(UTC),
     )
-    mock_db.query.return_value.filter.return_value.first.return_value = existing_follow
+    # side_effect: primera llamada es el chequeo de bloqueo (None = no hay
+    # bloqueo), la segunda es el lookup de follow existente.
+    mock_db.query.return_value.filter.return_value.first.side_effect = [None, existing_follow]
     target_id = str(uuid.uuid4())
 
     # Act
@@ -145,7 +181,10 @@ def test_follow_concurrente_devuelve_la_relacion_que_gano_la_unicidad(client, mo
         status=FollowStatus.ACCEPTED,
         created_at=datetime.now(UTC),
     )
-    mock_db.query.return_value.filter.return_value.first.side_effect = [None, winner]
+    # side_effect: chequeo de bloqueo (None), lookup de follow existente (None),
+    # el re-chequeo de bloqueo posterior al await de privacidad (None), y el
+    # lookup post-IntegrityError que revela al ganador de la carrera.
+    mock_db.query.return_value.filter.return_value.first.side_effect = [None, None, None, winner]
     mock_db.commit.side_effect = IntegrityError("duplicate", {}, Exception("unique"))
 
     with patch("app.routers.follows.get_user_privacy", return_value=False):

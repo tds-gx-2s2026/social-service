@@ -1,4 +1,18 @@
+import uuid
+
+from app.auth import AuthenticatedContext, get_current_user
+from app.main import app
+from app.models import Block, Follow
 from tests.integration.identity_helper import create_verified_user, decode_user_id
+
+AUTH_HEADER = {"Authorization": "Bearer test"}
+
+
+def authenticated_as(user_id: uuid.UUID):
+    def override():
+        return AuthenticatedContext(sub=str(user_id), role="USER", sid=str(uuid.uuid4()))
+
+    return override
 
 
 def test_crea_follow_a_cuenta_publica(client):
@@ -93,3 +107,28 @@ def test_unfollow_rechaza_sin_token(client):
     response = client.delete("/follows/00000000-0000-0000-0000-000000000000")
 
     assert response.status_code == 401
+
+
+def test_bloqueado_no_puede_seguir_al_bloqueador(client, db_session):
+    # 404 y no 403: un 403 confirmaria que la cuenta existe y delataria el bloqueo.
+    blocker, blocked = uuid.uuid4(), uuid.uuid4()
+    db_session.add(Block(blocker_id=blocker, blocked_id=blocked))
+    db_session.commit()
+    app.dependency_overrides[get_current_user] = authenticated_as(blocked)
+
+    response = client.post(f"/follows/{blocker}", headers=AUTH_HEADER)
+
+    assert response.status_code == 404
+    assert db_session.query(Follow).count() == 0
+
+
+def test_bloqueador_tampoco_puede_seguir_al_bloqueado(client, db_session):
+    blocker, blocked = uuid.uuid4(), uuid.uuid4()
+    db_session.add(Block(blocker_id=blocker, blocked_id=blocked))
+    db_session.commit()
+    app.dependency_overrides[get_current_user] = authenticated_as(blocker)
+
+    response = client.post(f"/follows/{blocked}", headers=AUTH_HEADER)
+
+    assert response.status_code == 404
+    assert db_session.query(Follow).count() == 0

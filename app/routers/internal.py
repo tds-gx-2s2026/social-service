@@ -111,3 +111,39 @@ def feed_authors(
         if str(followee_id) not in excluded_ids
     ][:5]
     return {"authorIds": author_ids, "suggestionIds": suggestions}
+
+
+# Tope defensivo: identity mete estos ids en un NOT IN, y una lista sin limite
+# seria un query gigante. Por encima del tope se filtra best-effort y se avisa.
+MAX_BLOCKED_IDS = 1000
+
+
+@router.get(
+    "/users/{viewer_id}/blocked-ids",
+    dependencies=[Depends(verify_internal_service)],
+)
+def blocked_ids(viewer_id: UUID, db: Session = Depends(get_db)):
+    """Set bidireccional de bloqueos del viewer, para que Identity filtre busqueda.
+
+    Unico endpoint que acepta el viewer por path: lo llama identity-service con
+    la API key interna, y identity es quien emite el token, asi que es el unico
+    servicio que no puede equivocarse sobre quien es el viewer.
+    """
+    rows = (
+        db.query(Block.blocker_id, Block.blocked_id)
+        .filter(or_(Block.blocker_id == viewer_id, Block.blocked_id == viewer_id))
+        .order_by(Block.created_at.desc())
+        .limit(MAX_BLOCKED_IDS + 1)
+        .all()
+    )
+    # Cuenta filas, no ids distintos: un bloqueo mutuo son dos filas y un solo id,
+    # asi que el tope puede dispararse un poco antes. Identity usa el flag como
+    # "el filtrado es best-effort", asi que errar por exceso no rompe nada.
+    truncated = len(rows) > MAX_BLOCKED_IDS
+    ids = sorted(
+        {
+            str(blocked_id) if blocker_id == viewer_id else str(blocker_id)
+            for blocker_id, blocked_id in rows[:MAX_BLOCKED_IDS]
+        }
+    )
+    return {"blockedIds": ids, "truncated": truncated}
