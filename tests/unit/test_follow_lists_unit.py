@@ -281,18 +281,52 @@ def test_cursor_none_no_filtra():
     assert _decode_cursor(None) is None
 
 
-def test_seguidores_responde_503_si_identity_devuelve_un_perfil_incompleto(monkeypatch):
+def test_seguidores_salta_un_displayname_nulo_y_completa_con_el_siguiente(monkeypatch):
     target = uuid.uuid4()
     viewer = uuid.uuid4()
-    other = uuid.uuid4()
-    db = _mock_db(follow_pages=[[_accepted_follow(other, target)]])
+    rows = [_accepted_follow(uuid.uuid4(), target) for _ in range(22)]
+    db = _mock_db(follow_pages=[rows[:21], rows[20:22]])
     identity = MagicMock()
     identity.__aenter__.return_value = identity
-    identity.post = AsyncMock(return_value=httpx.Response(200, json=[{"id": str(other)}]))
+    identity.post = AsyncMock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": str(rows[0].follower_id),
+                        "username": "@invalid",
+                        "displayName": None,
+                        "avatarUrl": None,
+                    },
+                    *[
+                        {
+                            "id": str(row.follower_id),
+                            "username": "@visible",
+                            "displayName": "Visible",
+                            "avatarUrl": None,
+                        }
+                        for row in rows[1:20]
+                    ],
+                ],
+            ),
+            httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": str(rows[20].follower_id),
+                        "username": "@visible",
+                        "displayName": "Visible",
+                        "avatarUrl": None,
+                    }
+                ],
+            ),
+        ]
+    )
     monkeypatch.setattr(auth, "INTERNAL_API_KEY", "service-secret")
     monkeypatch.setattr(auth.httpx, "AsyncClient", lambda **_kwargs: identity)
 
-    with pytest.raises(HTTPException) as error:
-        asyncio.run(list_followers(target, None, _context(viewer), db))
+    result = asyncio.run(list_followers(target, None, _context(viewer), db))
 
-    assert error.value.status_code == 503
+    assert [item.id for item in result.items] == [row.follower_id for row in rows[1:21]]
+    assert result.nextCursor == _encode_cursor(rows[20].accepted_at, rows[20].id)

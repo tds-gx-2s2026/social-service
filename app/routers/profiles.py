@@ -1,5 +1,3 @@
-import base64
-import binascii
 from datetime import datetime
 from uuid import UUID
 
@@ -7,9 +5,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import InstrumentedAttribute, Session
 
-from app.auth import AuthenticatedContext, get_current_user, get_profiles_batch, get_user_privacy
+from app.auth import AuthenticatedContext, get_current_user, get_user_privacy
+from app.cursors import decode_cursor as _decode_cursor
+from app.cursors import encode_cursor as _encode_cursor
 from app.database import get_db
 from app.follow_counts import follow_counts
+from app.identity_profiles import get_profiles_batch
 from app.models import Block, Follow, FollowStatus
 from app.schemas import FollowListItem, FollowListResponse, ProfileSocialResponse
 
@@ -72,22 +73,6 @@ async def profile_social(
         viewerFollowStatus=follow_status,
         canViewPosts=can_view_posts,
     )
-
-
-def _encode_cursor(accepted_at: datetime, item_id: UUID) -> str:
-    raw = f"{accepted_at.isoformat()}|{item_id}"
-    return base64.urlsafe_b64encode(raw.encode()).decode()
-
-
-def _decode_cursor(cursor: str | None) -> tuple[datetime, UUID] | None:
-    if cursor is None:
-        return None
-    try:
-        raw = base64.urlsafe_b64decode(cursor.encode()).decode()
-        ts_part, id_part = raw.split("|")
-        return datetime.fromisoformat(ts_part), UUID(id_part)
-    except (ValueError, binascii.Error):
-        raise HTTPException(status_code=400, detail="Invalid cursor")
 
 
 def _visible_conditions(
@@ -203,7 +188,7 @@ async def _list_connections(
                 id=item_id,
                 username=profile["username"],
                 displayName=profile["displayName"],
-                avatarUrl=profile["avatarUrl"],
+                avatarUrl=profile.get("avatarUrl"),
                 viewerFollowStatus=follow_status,
             )
         )

@@ -1,10 +1,11 @@
 import asyncio
+import uuid
 
 import httpx
 import pytest
 from fastapi import HTTPException
 
-from app import auth
+from app import auth, identity_profiles
 
 
 class FakeAsyncClient:
@@ -38,6 +39,13 @@ class FailingAsyncClient:
         raise httpx.RequestError("boom")
 
 
+def _mock_profile_client(monkeypatch, response):
+    client = FakeAsyncClient(response)
+    monkeypatch.setattr(auth, "INTERNAL_API_KEY", "service-secret")
+    monkeypatch.setattr(identity_profiles.httpx, "AsyncClient", lambda **_kwargs: client)
+    return client
+
+
 def test_get_user_privacy_envia_api_key_interna(monkeypatch):
     client = FakeAsyncClient(httpx.Response(200, json={"isPrivate": True}))
     monkeypatch.setattr(auth, "INTERNAL_API_KEY", "service-secret")
@@ -63,96 +71,93 @@ def test_get_user_privacy_falla_cerrado_sin_api_key(monkeypatch):
 
 
 def test_get_profiles_batch_envia_api_key_y_los_ids_pedidos(monkeypatch):
+    user_ids = [str(uuid.uuid4()), str(uuid.uuid4())]
     payload = [
-        {"id": "user-1", "username": "@uno", "displayName": "Uno", "avatarUrl": "http://a/1.png"},
-        {"id": "user-2", "username": "@dos", "displayName": "Dos", "avatarUrl": None},
+        {
+            "id": user_ids[0],
+            "username": "@uno",
+            "displayName": "Uno",
+            "avatarUrl": "http://a/1.png",
+        },
+        {"id": user_ids[1], "username": "@dos", "displayName": "Dos", "avatarUrl": None},
     ]
-    client = FakeAsyncClient(httpx.Response(200, json=payload))
-    monkeypatch.setattr(auth, "INTERNAL_API_KEY", "service-secret")
-    monkeypatch.setattr(auth.httpx, "AsyncClient", lambda **_kwargs: client)
+    client = _mock_profile_client(monkeypatch, httpx.Response(200, json=payload))
 
-    result = asyncio.run(auth.get_profiles_batch(["user-1", "user-2"]))
+    result = asyncio.run(identity_profiles.get_profiles_batch(user_ids))
 
-    assert result == {"user-1": payload[0], "user-2": payload[1]}
+    assert result == {user_ids[0]: payload[0], user_ids[1]: payload[1]}
     assert client.request == (
         f"{auth.IDENTITY_SERVICE_URL}/internal/users/profiles",
         {
-            "json": {"ids": ["user-1", "user-2"]},
+            "json": {"ids": user_ids},
             "headers": {"X-Internal-Api-Key": "service-secret"},
         },
     )
 
 
+def test_get_profiles_batch_normaliza_el_id_de_identity(monkeypatch):
+    user_id = uuid.uuid4()
+    payload = [
+        {
+            "id": str(user_id).upper(),
+            "username": "@uno",
+            "displayName": "Uno",
+            "avatarUrl": None,
+        }
+    ]
+    _mock_profile_client(monkeypatch, httpx.Response(200, json=payload))
+
+    result = asyncio.run(identity_profiles.get_profiles_batch([str(user_id)]))
+
+    assert result == {str(user_id): payload[0]}
+
+
 def test_get_profiles_batch_omite_ids_que_identity_no_devuelve(monkeypatch):
-    payload = [{"id": "user-1", "username": "@uno", "displayName": "Uno", "avatarUrl": None}]
-    client = FakeAsyncClient(httpx.Response(200, json=payload))
-    monkeypatch.setattr(auth, "INTERNAL_API_KEY", "service-secret")
-    monkeypatch.setattr(auth.httpx, "AsyncClient", lambda **_kwargs: client)
+    user_ids = [str(uuid.uuid4()), str(uuid.uuid4())]
+    payload = [{"id": user_ids[0], "username": "@uno", "displayName": "Uno", "avatarUrl": None}]
+    _mock_profile_client(monkeypatch, httpx.Response(200, json=payload))
 
-    result = asyncio.run(auth.get_profiles_batch(["user-1", "user-suspendido"]))
+    result = asyncio.run(identity_profiles.get_profiles_batch(user_ids))
 
-    assert list(result.keys()) == ["user-1"]
+    assert list(result) == [user_ids[0]]
 
 
 def test_get_profiles_batch_falla_cerrado_sin_api_key(monkeypatch):
     monkeypatch.setattr(auth, "INTERNAL_API_KEY", "")
 
     with pytest.raises(HTTPException) as error:
-        asyncio.run(auth.get_profiles_batch(["user-1"]))
+        asyncio.run(identity_profiles.get_profiles_batch([str(uuid.uuid4())]))
 
     assert error.value.status_code == 503
 
 
-def test_get_profiles_batch_responde_503_si_identity_falla(monkeypatch):
-    client = FakeAsyncClient(httpx.Response(500))
-    monkeypatch.setattr(auth, "INTERNAL_API_KEY", "service-secret")
-    monkeypatch.setattr(auth.httpx, "AsyncClient", lambda **_kwargs: client)
+@pytest.mark.parametrize("response", [httpx.Response(500), httpx.Response(200, content=b"no-json")])
+def test_get_profiles_batch_responde_503_si_identity_falla(response, monkeypatch):
+    _mock_profile_client(monkeypatch, response)
 
     with pytest.raises(HTTPException) as error:
-        asyncio.run(auth.get_profiles_batch(["user-1"]))
+        asyncio.run(identity_profiles.get_profiles_batch([str(uuid.uuid4())]))
 
     assert error.value.status_code == 503
 
 
 def test_get_profiles_batch_responde_503_si_identity_no_esta_disponible(monkeypatch):
     monkeypatch.setattr(auth, "INTERNAL_API_KEY", "service-secret")
-    monkeypatch.setattr(auth.httpx, "AsyncClient", lambda **_kwargs: FailingAsyncClient())
+    monkeypatch.setattr(
+        identity_profiles.httpx, "AsyncClient", lambda **_kwargs: FailingAsyncClient()
+    )
 
     with pytest.raises(HTTPException) as error:
-        asyncio.run(auth.get_profiles_batch(["user-1"]))
-
-    assert error.value.status_code == 503
-
-
-def test_get_profiles_batch_responde_503_si_la_respuesta_no_es_json(monkeypatch):
-    client = FakeAsyncClient(httpx.Response(200, content=b"no-es-json"))
-    monkeypatch.setattr(auth, "INTERNAL_API_KEY", "service-secret")
-    monkeypatch.setattr(auth.httpx, "AsyncClient", lambda **_kwargs: client)
-
-    with pytest.raises(HTTPException) as error:
-        asyncio.run(auth.get_profiles_batch(["user-1"]))
+        asyncio.run(identity_profiles.get_profiles_batch([str(uuid.uuid4())]))
 
     assert error.value.status_code == 503
 
 
 def test_get_profiles_batch_responde_503_si_la_respuesta_no_es_una_lista(monkeypatch):
-    client = FakeAsyncClient(httpx.Response(200, json={"unexpected": "shape"}))
-    monkeypatch.setattr(auth, "INTERNAL_API_KEY", "service-secret")
-    monkeypatch.setattr(auth.httpx, "AsyncClient", lambda **_kwargs: client)
+    _mock_profile_client(monkeypatch, httpx.Response(200, json={"unexpected": "shape"}))
 
     with pytest.raises(HTTPException) as error:
-        asyncio.run(auth.get_profiles_batch(["user-1"]))
-
-    assert error.value.status_code == 503
-
-
-def test_get_profiles_batch_responde_503_si_un_item_no_tiene_id(monkeypatch):
-    client = FakeAsyncClient(httpx.Response(200, json=[{"username": "@sin-id"}]))
-    monkeypatch.setattr(auth, "INTERNAL_API_KEY", "service-secret")
-    monkeypatch.setattr(auth.httpx, "AsyncClient", lambda **_kwargs: client)
-
-    with pytest.raises(HTTPException) as error:
-        asyncio.run(auth.get_profiles_batch(["user-1"]))
+        asyncio.run(identity_profiles.get_profiles_batch([str(uuid.uuid4())]))
 
     assert error.value.status_code == 503
 
@@ -160,33 +165,35 @@ def test_get_profiles_batch_responde_503_si_un_item_no_tiene_id(monkeypatch):
 @pytest.mark.parametrize(
     "entry",
     [
-        pytest.param({"id": "user-1", "displayName": "Uno", "avatarUrl": None}, id="sin-username"),
-        pytest.param({"id": "user-1", "username": "@uno", "avatarUrl": None}, id="sin-displayname"),
-        pytest.param(
-            {"id": "user-1", "username": "@uno", "displayName": "Uno"}, id="sin-avatarurl"
-        ),
-        pytest.param(
-            {"id": "user-1", "username": 42, "displayName": "Uno", "avatarUrl": None},
-            id="username-no-string",
-        ),
-        pytest.param(
-            {"id": "user-1", "username": "@uno", "displayName": None, "avatarUrl": None},
-            id="displayname-nulo",
-        ),
-        pytest.param(
-            {"id": "user-1", "username": "@uno", "displayName": "Uno", "avatarUrl": 7},
-            id="avatarurl-no-string",
-        ),
+        pytest.param({}, id="sin-id"),
+        pytest.param({"username": "@sin-id"}, id="sin-id-con-username"),
         pytest.param("no-es-un-objeto", id="item-no-objeto"),
     ],
 )
-def test_get_profiles_batch_responde_503_si_el_perfil_no_cumple_el_contrato(entry, monkeypatch):
-    client = FakeAsyncClient(httpx.Response(200, json=[entry]))
-    monkeypatch.setattr(auth, "INTERNAL_API_KEY", "service-secret")
-    monkeypatch.setattr(auth.httpx, "AsyncClient", lambda **_kwargs: client)
+def test_get_profiles_batch_descarta_items_sin_identidad(entry, monkeypatch):
+    _mock_profile_client(monkeypatch, httpx.Response(200, json=[entry]))
 
-    with pytest.raises(HTTPException) as error:
-        asyncio.run(auth.get_profiles_batch(["user-1"]))
+    result = asyncio.run(identity_profiles.get_profiles_batch([str(uuid.uuid4())]))
 
-    assert error.value.status_code == 503
-    assert error.value.detail == "Identity service returned an invalid response"
+    assert result == {}
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({"username": None}, id="username-no-string"),
+        pytest.param({"displayName": None}, id="displayname-nulo"),
+        pytest.param({"avatarUrl": 7}, id="avatarurl-no-string"),
+    ],
+)
+def test_get_profiles_batch_descarta_un_perfil_invalido_sin_tumbar_el_batch(overrides, monkeypatch):
+    good_id = str(uuid.uuid4())
+    bad_id = str(uuid.uuid4())
+    good = {"id": good_id, "username": "@ok", "displayName": "Ok", "avatarUrl": None}
+    bad = {"id": bad_id, "username": "@bad", "displayName": "Bad", "avatarUrl": None}
+    bad.update(overrides)
+    _mock_profile_client(monkeypatch, httpx.Response(200, json=[good, bad]))
+
+    result = asyncio.run(identity_profiles.get_profiles_batch([good_id, bad_id]))
+
+    assert result == {good_id: good}
