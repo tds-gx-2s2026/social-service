@@ -10,6 +10,7 @@ from app.auth import AuthenticatedContext, get_current_user, get_user_privacy
 from app.database import get_db
 from app.follow_counts import follow_pair_counts
 from app.models import Block, Follow, FollowRequestLog, FollowStatus
+from app.pair_locks import lock_user_pair
 from app.schemas import FollowResponse, UnfollowResponse
 
 router = APIRouter(prefix="/follows", tags=["follows"])
@@ -86,8 +87,12 @@ async def create_follow(
     # get_user_privacy es una ida y vuelta HTTP a identity con la transaccion ya
     # abierta: bajo READ COMMITTED un bloqueo confirmado durante esa espera no lo
     # vio el chequeo de arriba, y su propio DELETE de follows corrio antes de que
-    # esta fila existiera, dejando bloqueo y follow vivos a la vez (CA.3). Volver
-    # a chequear aca achica la ventana a lo que tarda el INSERT.
+    # esta fila existiera, dejando bloqueo y follow vivos a la vez (CA.3).
+    # El lock del par se toma recien aca -sostenerlo sobre el HTTP haria esperar
+    # a POST /blocks toda esa ida y vuelta- y no se suelta hasta el commit, asi
+    # que de este punto en adelante nadie mas puede insertar el bloqueo y el
+    # segundo chequeo decide de verdad en vez de solo achicar la ventana.
+    lock_user_pair(db, follower_id, user_id)
     if _pair_is_blocked(db, follower_id, user_id):
         raise HTTPException(status_code=404, detail="User not found")
 

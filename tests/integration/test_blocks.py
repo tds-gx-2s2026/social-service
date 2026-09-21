@@ -66,9 +66,10 @@ def test_bloquear_dos_veces_es_idempotente(client, db_session):
 
 
 def test_rebloquear_limpia_un_follow_que_sobrevivio_al_bloqueo(client, db_session):
-    # Estado que solo deja la carrera entre POST /blocks y POST /follows: bloqueo
-    # y follow vivos a la vez. Volver a bloquear es lo que hace el usuario al
-    # notarlo, asi que el borrado corre tambien en el camino idempotente.
+    # El lock del par ya no deja que se arme este estado -lo cubre
+    # test_blocks_follow_race.py-, pero pueden quedar filas de antes del lock.
+    # El borrado corre tambien en el camino idempotente, asi que volver a
+    # bloquear las sanea.
     blocker, target = uuid.uuid4(), uuid.uuid4()
     db_session.add_all(
         [

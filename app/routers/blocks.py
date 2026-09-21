@@ -11,6 +11,7 @@ from app.cursors import decode_cursor, encode_cursor
 from app.database import get_db
 from app.identity_profiles import assert_user_exists, get_profiles_batch
 from app.models import Block, Follow
+from app.pair_locks import lock_user_pair
 from app.schemas import BlockListItem, BlockListResponse, BlockResponse, UnblockResponse
 
 router = APIRouter(prefix="/blocks", tags=["blocks"])
@@ -58,12 +59,15 @@ async def create_block(
     if existing is None:
         await assert_user_exists(str(user_id))
 
+    # Desde aca el par queda serializado: un POST /follows en vuelo para estos
+    # dos usuarios espera su turno en vez de confirmar contra un estado que este
+    # request esta por cambiar.
+    lock_user_pair(db, blocker_id, user_id)
+
     # CA.3: cae la relacion en cualquier direccion y en cualquier estado. Una
     # solicitud PENDING viva dejaria al bloqueado volver a entrar aceptandola.
-    # Corre tambien cuando el bloqueo ya existia: si una carrera contra POST
-    # /follows dejo un follow vivo junto al bloqueo, volver a bloquear -lo
-    # primero que hace el usuario al notarlo- es el unico camino de saneo, y el
-    # DELETE es idempotente asi que cuesta una sentencia de mas.
+    # Corre tambien cuando el bloqueo ya existia: el DELETE es idempotente y
+    # sanea de paso cualquier follow que haya quedado de antes del lock.
     db.query(Follow).filter(
         or_(
             and_(Follow.follower_id == blocker_id, Follow.followee_id == user_id),
