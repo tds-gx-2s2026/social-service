@@ -233,6 +233,25 @@ del token validado; el endpoint no acepta un `viewerId` enviado por el cliente.
 transacción: `viewerFollowingCount` y `targetFollowersCount`. La siguiente
 consulta a `feed-authors` deja de incluir al usuario eliminado.
 
+## Eliminación de cuenta
+
+`POST /internal/users/{user_id}/deleted` es el aviso que manda Identity cuando
+un usuario elimina su cuenta. Requiere el header `X-Internal-Api-Key`, igual que
+el resto de los contratos servicio a servicio.
+
+Borra **todas** las relaciones de follow del usuario en ambas direcciones (tanto
+donde es seguidor como donde es seguido), sin importar si estaban `ACCEPTED` o
+`PENDING`, y devuelve `{"deletedFollows": <n>}`. Es idempotente: una segunda
+llamada responde `200` y borra `0`.
+
+No toca `blocks`: un bloqueo es una decisión de un tercero que sigue siendo suya.
+Tampoco toca `follow_request_log`, que es el ledger de rate limit de solicitudes,
+no un almacén de relaciones.
+
+No hay reparación de contadores: como se derivan de los follows `ACCEPTED`
+(ver "Fuente de verdad de los contadores"), borrar las relaciones los corrige
+por construcción.
+
 ## Credencial entre servicios
 
 Social consulta la privacidad mediante `GET /internal/users/{userId}` de

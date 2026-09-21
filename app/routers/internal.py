@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.auth import AuthenticatedContext, get_current_user, verify_internal_service
@@ -34,6 +34,34 @@ async def accept_all_pending(
 
     db.commit()
     return {"accepted": len(pending)}
+
+
+@router.post(
+    "/users/{user_id}/deleted",
+    status_code=200,
+    dependencies=[Depends(verify_internal_service)],
+)
+async def delete_user(
+    user_id: UUID,
+    db: Session = Depends(get_db),
+):
+    """Borra todas las relaciones de follow del usuario en ambas direcciones.
+
+    Efecto: elimina todas las filas de `follows` donde `follower_id == user_id`
+    o `followee_id == user_id`, sin importar el status.
+
+    No toca `blocks` ni `follow_request_log`.
+
+    Idempotente: llamarlo dos veces devuelve 200 y la segunda vez borra 0.
+    """
+    deleted_count = (
+        db.query(Follow)
+        .filter(or_(Follow.follower_id == user_id, Follow.followee_id == user_id))
+        .delete()
+    )
+
+    db.commit()
+    return {"deletedFollows": deleted_count}
 
 
 @router.get("/feed-authors")
