@@ -233,9 +233,118 @@ del token validado; el endpoint no acepta un `viewerId` enviado por el cliente.
 transacción: `viewerFollowingCount` y `targetFollowersCount`. La siguiente
 consulta a `feed-authors` deja de incluir al usuario eliminado.
 
+## Eliminación de cuenta
+
+`POST /internal/users/{user_id}/deleted` es el aviso que manda Identity cuando
+un usuario elimina su cuenta. Requiere el header `X-Internal-Api-Key`, igual que
+el resto de los contratos servicio a servicio.
+
+Borra **todas** las relaciones de follow del usuario en ambas direcciones (tanto
+donde es seguidor como donde es seguido), sin importar si estaban `ACCEPTED` o
+`PENDING`, y devuelve `{"deletedFollows": <n>}`. Es idempotente: una segunda
+llamada responde `200` y borra `0`.
+
+No toca `blocks`: un bloqueo es una decisión de un tercero que sigue siendo suya.
+Tampoco toca `follow_request_log`, que es el ledger de rate limit de solicitudes,
+no un almacén de relaciones.
+
+No hay reparación de contadores: como se derivan de los follows `ACCEPTED`
+(ver "Fuente de verdad de los contadores"), borrar las relaciones los corrige
+por construcción.
+
 ## Credencial entre servicios
 
 Social consulta la privacidad mediante `GET /internal/users/{userId}` de
 Identity. Para esa llamada debe configurarse `INTERNAL_API_KEY` con el mismo
 secreto que usa Identity; Social lo envía sólo en el header
 `X-Internal-Api-Key`. Si falta la variable, la operación falla cerrada con 503.
+
+## Bloqueo de usuarios
+
+| Método | Ruta | Auth | Descripción |
+|---|---|---|---|
+| POST | `/blocks/{userId}` | Bearer | Bloquea al usuario y elimina los follows entre ambos, en las dos direcciones y en cualquier estado. Idempotente. `400` si es uno mismo, `404` si el usuario no existe. |
+| DELETE | `/blocks/{userId}` | Bearer | Levanta el bloqueo propio. No restaura los follows eliminados. `404` si no existía. |
+| GET | `/blocks?cursor=` | Bearer | Lista paginada (20) de bloqueados, hidratada contra Identity. |
+| GET | `/internal/users/{viewerId}/blocked-ids` | `X-Internal-Api-Key` | Set bidireccional de ids bloqueados del viewer. Lo consume identity-service para filtrar `GET /users/search`. Tope de 1000 ids, con `truncated: true` al superarlo. |
+
+Un bloqueo en cualquier dirección hace que el otro usuario responda `404` en
+`GET /profiles/{id}/social` y en `POST /follows/{id}`, y lo excluye de
+`/internal/feed-authors`. El usuario bloqueado nunca recibe una notificación
+(CA.1): social no publica ningún evento de bloqueo.
+
+### Cuerpos de respuesta
+
+`POST /blocks/{userId}` responde `201` con el bloqueo. Ojo: estos campos van en
+`snake_case`, a diferencia del listado.
+
+```json
+{
+  "id": "0f6c...",
+  "blocker_id": "1a2b...",
+  "blocked_id": "3c4d...",
+  "created_at": "2026-09-20T14:03:11.482913+00:00"
+}
+```
+
+Al repetir el `POST` sobre un bloqueo que ya existe devuelve `201` con **el mismo
+`id`** del bloqueo original, y de paso vuelve a borrar los follows entre ambos.
+
+`DELETE /blocks/{userId}` responde `200` con `{"blocked": false}`.
+
+`GET /blocks` responde `200`:
+
+```json
+{
+  "items": [
+    {
+      "id": "3c4d...",
+      "username": "@ana",
+      "displayName": "Ana",
+      "avatarUrl": "https://.../a.png",
+      "blockedAt": "2026-09-20T14:03:11.482913+00:00"
+    }
+  ],
+  "nextCursor": "MjAyNi0wOS0yMFQxNDowMzoxMS40ODI5MTMrMDA6MDB8M2M0ZA=="
+}
+```
+
+`GET /internal/users/{viewerId}/blocked-ids` responde
+`{"blockedIds": ["3c4d...", ...], "truncated": false}`, con los ids ordenados.
+
+### Paginación de `GET /blocks`
+
+- `nextCursor` es **opaco**: no se parsea ni se construye del lado del cliente,
+  sólo se reenvía tal cual en `?cursor=`.
+- `nextCursor: null` significa **fin de la lista**. Es la única condición de
+  corte válida: un "ver más" tiene que mirar eso y no la cantidad de `items`.
+- Una página puede traer **menos de 20 `items` con `nextCursor` no nulo**. Pasa
+  cuando Identity omite muchos perfiles seguidos (cuentas eliminadas o
+  suspendidas) y se agota el tope de vueltas de relleno. No es el fin de la
+  lista: hay que seguir pidiendo hasta que `nextCursor` sea `null`.
+- El cursor es keyset sobre `(created_at, id)`: bloquear o desbloquear a alguien
+  entre dos páginas no saltea ni repite filas ya servidas.
+- Un `cursor` que no decodifica responde `400` con
+  `{"detail": "Invalid cursor"}`.
+
+### Errores contra identity-service
+
+`POST /blocks/{userId}` y `GET /blocks` consultan a identity-service y propagan
+`503` cuando no pueden resolverlo: `{"detail": "Identity service unavailable"}`
+si el transporte falla o identity no responde `200`,
+`{"detail": "Identity service returned an invalid response"}` si el cuerpo no es
+el esperado, y
+`{"detail": "Internal service credentials are not configured"}` si falta
+`INTERNAL_API_KEY`. Los tres son reintentables: no dejan estado a medias.
+`DELETE /blocks/{userId}` no llama a identity, así que nunca responde `503`.
+
+En `GET /blocks` una entrada malformada suelta dentro de la respuesta de
+identity **no** rompe la página: esa fila se descarta (queda logueada como
+warning) y la página se completa con la siguiente, igual que un id omitido.
+
+### Ruta exacta del listado
+
+`GET /blocks` está registrado como `""` bajo el prefijo del router, así que la
+ruta es **sin barra final**. `GET /blocks/` responde `307` con `Location:
+/blocks`. Clientes que no reenvían el header `Authorization` al seguir un
+redirect terminarían en `401`: conviene pegarle directo a `/blocks`.

@@ -2,19 +2,35 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import and_, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth import AuthenticatedContext, get_current_user, get_user_privacy
 from app.database import get_db
 from app.follow_counts import follow_pair_counts
-from app.models import Follow, FollowRequestLog, FollowStatus
+from app.models import Block, Follow, FollowRequestLog, FollowStatus
+from app.pair_locks import lock_user_pair
 from app.schemas import FollowResponse, UnfollowResponse
 
 router = APIRouter(prefix="/follows", tags=["follows"])
 
 RATE_LIMIT_MAX_REQUESTS = 50
 RATE_LIMIT_WINDOW = timedelta(hours=1)
+
+
+def _pair_is_blocked(db: Session, follower_id: str, user_id: str) -> bool:
+    return (
+        db.query(Block.id)
+        .filter(
+            or_(
+                and_(Block.blocker_id == follower_id, Block.blocked_id == user_id),
+                and_(Block.blocker_id == user_id, Block.blocked_id == follower_id),
+            )
+        )
+        .first()
+        is not None
+    )
 
 
 @router.post("/{user_id}", response_model=FollowResponse, status_code=201)
@@ -27,6 +43,12 @@ async def create_follow(
 
     if follower_id == user_id:
         raise HTTPException(status_code=400, detail="Cannot follow yourself")
+
+    # Un bloqueo en cualquier direccion hace al otro usuario indistinguible de
+    # uno inexistente (CA.4). Va antes del lookup de follow para no filtrar por
+    # timing si la relacion existia de antes.
+    if _pair_is_blocked(db, follower_id, user_id):
+        raise HTTPException(status_code=404, detail="User not found")
 
     existing = (
         db.query(Follow)
@@ -61,6 +83,18 @@ async def create_follow(
     )
     if status == FollowStatus.ACCEPTED:
         follow.accepted_at = datetime.now(UTC)
+
+    # get_user_privacy es una ida y vuelta HTTP a identity con la transaccion ya
+    # abierta: bajo READ COMMITTED un bloqueo confirmado durante esa espera no lo
+    # vio el chequeo de arriba, y su propio DELETE de follows corrio antes de que
+    # esta fila existiera, dejando bloqueo y follow vivos a la vez (CA.3).
+    # El lock del par se toma recien aca -sostenerlo sobre el HTTP haria esperar
+    # a POST /blocks toda esa ida y vuelta- y no se suelta hasta el commit, asi
+    # que de este punto en adelante nadie mas puede insertar el bloqueo y el
+    # segundo chequeo decide de verdad en vez de solo achicar la ventana.
+    lock_user_pair(db, follower_id, user_id)
+    if _pair_is_blocked(db, follower_id, user_id):
+        raise HTTPException(status_code=404, detail="User not found")
 
     db.add(follow)
     db.add(FollowRequestLog(follower_id=follower_id))

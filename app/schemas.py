@@ -31,6 +31,32 @@ class ProfileSocialResponse(BaseModel):
     canViewPosts: bool
 
 
+class BlockResponse(BaseModel):
+    id: UUID
+    blocker_id: UUID
+    blocked_id: UUID
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class UnblockResponse(BaseModel):
+    blocked: bool = False
+
+
+class BlockListItem(BaseModel):
+    id: UUID
+    username: str
+    displayName: str
+    avatarUrl: str | None
+    blockedAt: datetime
+
+
+class BlockListResponse(BaseModel):
+    items: list[BlockListItem]
+    nextCursor: str | None
+
+
 class FollowListItem(BaseModel):
     id: UUID
     username: str

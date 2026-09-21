@@ -52,3 +52,13 @@ def client():
     app.dependency_overrides[get_db] = override_get_db
     yield TestClient(app)
     app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def session_factory():
+    """Fabrica de sesiones independientes.
+
+    Para los tests que necesitan dos conexiones vivas a la vez y por eso no
+    pueden compartir la transaccion de db_session.
+    """
+    return TestSessionLocal
