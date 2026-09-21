@@ -55,3 +55,16 @@ class BlockListItem(BaseModel):
 class BlockListResponse(BaseModel):
     items: list[BlockListItem]
     nextCursor: str | None
+
+
+class FollowListItem(BaseModel):
+    id: UUID
+    username: str
+    displayName: str
+    avatarUrl: str | None
+    viewerFollowStatus: Literal["SELF", "NONE", "PENDING", "ACCEPTED"]
+
+
+class FollowListResponse(BaseModel):
+    items: list[FollowListItem]
+    nextCursor: str | None
