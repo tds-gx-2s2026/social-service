@@ -155,3 +155,38 @@ def test_get_profiles_batch_responde_503_si_un_item_no_tiene_id(monkeypatch):
         asyncio.run(auth.get_profiles_batch(["user-1"]))
 
     assert error.value.status_code == 503
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        pytest.param({"id": "user-1", "displayName": "Uno", "avatarUrl": None}, id="sin-username"),
+        pytest.param({"id": "user-1", "username": "@uno", "avatarUrl": None}, id="sin-displayname"),
+        pytest.param(
+            {"id": "user-1", "username": "@uno", "displayName": "Uno"}, id="sin-avatarurl"
+        ),
+        pytest.param(
+            {"id": "user-1", "username": 42, "displayName": "Uno", "avatarUrl": None},
+            id="username-no-string",
+        ),
+        pytest.param(
+            {"id": "user-1", "username": "@uno", "displayName": None, "avatarUrl": None},
+            id="displayname-nulo",
+        ),
+        pytest.param(
+            {"id": "user-1", "username": "@uno", "displayName": "Uno", "avatarUrl": 7},
+            id="avatarurl-no-string",
+        ),
+        pytest.param("no-es-un-objeto", id="item-no-objeto"),
+    ],
+)
+def test_get_profiles_batch_responde_503_si_el_perfil_no_cumple_el_contrato(entry, monkeypatch):
+    client = FakeAsyncClient(httpx.Response(200, json=[entry]))
+    monkeypatch.setattr(auth, "INTERNAL_API_KEY", "service-secret")
+    monkeypatch.setattr(auth.httpx, "AsyncClient", lambda **_kwargs: client)
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(auth.get_profiles_batch(["user-1"]))
+
+    assert error.value.status_code == 503
+    assert error.value.detail == "Identity service returned an invalid response"

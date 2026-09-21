@@ -234,3 +234,79 @@ def test_lista_seguidores_cursor_invalido_devuelve_400(client, db_session):
     )
 
     assert response.status_code == 400
+
+
+def _accepted(followers, target, base):
+    return [
+        Follow(
+            follower_id=follower_id,
+            followee_id=target,
+            status=FollowStatus.ACCEPTED,
+            accepted_at=base + timedelta(seconds=i),
+        )
+        for i, follower_id in enumerate(followers)
+    ]
+
+
+def _paginar(client, target):
+    first = client.get(f"/profiles/{target}/followers", headers=AUTH_HEADER).json()
+    second = client.get(
+        f"/profiles/{target}/followers",
+        params={"cursor": first["nextCursor"]},
+        headers=AUTH_HEADER,
+    ).json()
+    return first, second
+
+
+def test_lista_seguidores_completa_20_con_bloqueados_al_inicio(client, db_session, monkeypatch):
+    """Los bloqueos se filtran antes del limite: la pagina sigue trayendo 20 visibles."""
+    target = uuid.uuid4()
+    viewer = uuid.uuid4()
+    followers = [uuid.uuid4() for _ in range(25)]
+    db_session.add_all(_accepted(followers, target, datetime(2024, 1, 1, tzinfo=UTC)))
+    db_session.add_all(
+        [
+            Block(blocker_id=viewer, blocked_id=followers[24]),
+            Block(blocker_id=viewer, blocked_id=followers[23]),
+            Block(blocker_id=followers[22], blocked_id=viewer),
+        ]
+    )
+    db_session.commit()
+    app.dependency_overrides[get_current_user] = authenticated_as(viewer)
+    _mock_profiles(monkeypatch)
+
+    first, second = _paginar(client, target)
+
+    assert len(first["items"]) == 20
+    assert len(second["items"]) == 2
+    assert second["nextCursor"] is None
+    ids = [item["id"] for item in first["items"] + second["items"]]
+    assert len(ids) == len(set(ids))
+    assert set(ids) == {str(follower_id) for follower_id in followers[:22]}
+
+
+def test_lista_seguidores_completa_20_si_identity_omite_perfiles(client, db_session, monkeypatch):
+    """Cuentas suspendidas o eliminadas: se completa la pagina con otra tanda de follows."""
+    target = uuid.uuid4()
+    viewer = uuid.uuid4()
+    followers = [uuid.uuid4() for _ in range(25)]
+    db_session.add_all(_accepted(followers, target, datetime(2024, 1, 1, tzinfo=UTC)))
+    db_session.commit()
+    sin_perfil = {str(follower_id) for follower_id in followers[22:]}
+
+    async def _profiles_activos(ids: list[str]) -> dict:
+        return await _fake_profiles([item_id for item_id in ids if item_id not in sin_perfil])
+
+    app.dependency_overrides[get_current_user] = authenticated_as(viewer)
+    monkeypatch.setattr(
+        "app.routers.profiles.get_profiles_batch", AsyncMock(side_effect=_profiles_activos)
+    )
+
+    first, second = _paginar(client, target)
+
+    assert len(first["items"]) == 20
+    assert len(second["items"]) == 2
+    assert second["nextCursor"] is None
+    ids = [item["id"] for item in first["items"] + second["items"]]
+    assert len(ids) == len(set(ids))
+    assert set(ids) == {str(follower_id) for follower_id in followers[:22]}

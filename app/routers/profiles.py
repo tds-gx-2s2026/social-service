@@ -4,7 +4,7 @@ from datetime import datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import InstrumentedAttribute, Session
 
 from app.auth import AuthenticatedContext, get_current_user, get_profiles_batch, get_user_privacy
@@ -16,6 +16,8 @@ from app.schemas import FollowListItem, FollowListResponse, ProfileSocialRespons
 router = APIRouter(prefix="/profiles", tags=["profiles"])
 
 PAGE_SIZE = 20
+# Tandas máximas por página: acota las llamadas a Identity cuando omite perfiles.
+MAX_PAGE_PASSES = 3
 
 
 @router.get("/{user_id}/social", response_model=ProfileSocialResponse)
@@ -88,16 +90,44 @@ def _decode_cursor(cursor: str | None) -> tuple[datetime, UUID] | None:
         raise HTTPException(status_code=400, detail="Invalid cursor")
 
 
-def _blocked_ids(db: Session, viewer_id: UUID) -> set[UUID]:
-    blocked = {
-        blocked_id
-        for (blocked_id,) in db.query(Block.blocked_id).filter(Block.blocker_id == viewer_id)
-    }
-    blocked.update(
-        blocker_id
-        for (blocker_id,) in db.query(Block.blocker_id).filter(Block.blocked_id == viewer_id)
+def _visible_conditions(
+    user_id: UUID,
+    viewer_id: UUID,
+    anchor_column: InstrumentedAttribute,
+    other_column: InstrumentedAttribute,
+) -> list:
+    """Follows aceptados del perfil, sin los bloqueos en ninguna de las dos direcciones.
+
+    El bloqueo se filtra en la consulta y no después del límite: así una página
+    trae 20 usuarios que el viewer puede ver, no 20 menos los bloqueados.
+    """
+    return [
+        anchor_column == user_id,
+        Follow.status == FollowStatus.ACCEPTED,
+        other_column.not_in(select(Block.blocked_id).where(Block.blocker_id == viewer_id)),
+        other_column.not_in(select(Block.blocker_id).where(Block.blocked_id == viewer_id)),
+    ]
+
+
+def _follow_rows(
+    db: Session, conditions: list, after: tuple[datetime, UUID] | None, limit: int
+) -> list[Follow]:
+    if after is not None:
+        after_time, after_id = after
+        conditions = [
+            *conditions,
+            or_(
+                Follow.accepted_at < after_time,
+                and_(Follow.accepted_at == after_time, Follow.id < after_id),
+            ),
+        ]
+    return (
+        db.query(Follow)
+        .filter(*conditions)
+        .order_by(Follow.accepted_at.desc(), Follow.id.desc())
+        .limit(limit)
+        .all()
     )
-    return blocked
 
 
 async def _list_connections(
@@ -123,46 +153,45 @@ async def _list_connections(
     if blocked_between is not None:
         raise HTTPException(status_code=404, detail="Profile not found")
 
-    cursor_value = _decode_cursor(cursor)
-    query = db.query(Follow).filter(
-        anchor_column == user_id, Follow.status == FollowStatus.ACCEPTED
-    )
-    if cursor_value is not None:
-        cursor_time, cursor_id = cursor_value
-        query = query.filter(
-            or_(
-                Follow.accepted_at < cursor_time,
-                and_(Follow.accepted_at == cursor_time, Follow.id < cursor_id),
-            )
-        )
-
-    rows = query.order_by(Follow.accepted_at.desc(), Follow.id.desc()).limit(PAGE_SIZE + 1).all()
-    has_more = len(rows) > PAGE_SIZE
-    page_rows = rows[:PAGE_SIZE]
-
+    conditions = _visible_conditions(user_id, viewer_id, anchor_column, other_column)
     other_attr = other_column.key
-    blocked_ids = _blocked_ids(db, viewer_id)
-    visible_ids = [
-        getattr(row, other_attr) for row in page_rows if getattr(row, other_attr) not in blocked_ids
-    ]
+    after = _decode_cursor(cursor)
+    page: list[tuple[UUID, dict]] = []
+    has_more = False
 
+    # Identity omite las cuentas suspendidas o eliminadas, así que una tanda puede
+    # rendir menos de 20 usuarios: se completa con tandas nuevas, acotadas para no
+    # encadenar llamadas a Identity sin techo.
+    for _ in range(MAX_PAGE_PASSES):
+        missing = PAGE_SIZE - len(page)
+        rows = _follow_rows(db, conditions, after, missing + 1)
+        has_more = len(rows) > missing
+        batch = rows[:missing]
+        if not batch:
+            break
+
+        other_ids = [getattr(row, other_attr) for row in batch]
+        profiles = await get_profiles_batch([str(item_id) for item_id in other_ids])
+        page.extend(
+            (item_id, profiles[str(item_id)]) for item_id in other_ids if str(item_id) in profiles
+        )
+        # El cursor avanza sobre lo examinado: lo que Identity omitió no es visible,
+        # y así la próxima página nunca saltea ni repite un usuario visible.
+        after = (batch[-1].accepted_at, batch[-1].id)
+        if not has_more or len(page) == PAGE_SIZE:
+            break
+
+    page_ids = [item_id for item_id, _ in page]
     viewer_statuses = {}
-    if visible_ids:
+    if page_ids:
         viewer_statuses = dict(
             db.query(Follow.followee_id, Follow.status).filter(
-                Follow.follower_id == viewer_id, Follow.followee_id.in_(visible_ids)
+                Follow.follower_id == viewer_id, Follow.followee_id.in_(page_ids)
             )
         )
 
-    profiles = (
-        await get_profiles_batch([str(item_id) for item_id in visible_ids]) if visible_ids else {}
-    )
-
     items = []
-    for item_id in visible_ids:
-        profile = profiles.get(str(item_id))
-        if profile is None:
-            continue
+    for item_id, profile in page:
         if item_id == viewer_id:
             follow_status = "SELF"
         elif item_id in viewer_statuses:
@@ -174,16 +203,12 @@ async def _list_connections(
                 id=item_id,
                 username=profile["username"],
                 displayName=profile["displayName"],
-                avatarUrl=profile.get("avatarUrl"),
+                avatarUrl=profile["avatarUrl"],
                 viewerFollowStatus=follow_status,
             )
         )
 
-    next_cursor = (
-        _encode_cursor(page_rows[-1].accepted_at, page_rows[-1].id)
-        if has_more and page_rows
-        else None
-    )
+    next_cursor = _encode_cursor(*after) if has_more and after is not None else None
 
     return FollowListResponse(items=items, nextCursor=next_cursor)
 

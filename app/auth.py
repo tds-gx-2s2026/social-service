@@ -152,9 +152,22 @@ async def get_profiles_batch(user_ids: list[str]) -> dict[str, dict]:
 
     profiles: dict[str, dict] = {}
     for entry in payload:
-        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+        if not _is_valid_profile(entry):
             raise HTTPException(
                 status_code=503, detail="Identity service returned an invalid response"
             )
         profiles[entry["id"]] = entry
     return profiles
+
+
+_MISSING = object()
+
+
+def _is_valid_profile(entry: object) -> bool:
+    """Contrato de Identity: sin estos campos el llamador no puede armar la respuesta."""
+    if not isinstance(entry, dict):
+        return False
+    if not all(isinstance(entry.get(field), str) for field in ("id", "username", "displayName")):
+        return False
+    avatar_url = entry.get("avatarUrl", _MISSING)
+    return avatar_url is None or isinstance(avatar_url, str)
