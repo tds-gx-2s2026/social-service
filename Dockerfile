@@ -1,10 +1,3 @@
-# Imagen productiva de social-service. `Dockerfile.test` sigue siendo la de CI:
-# esa incluye el codigo de tests y las dev dependencies, esta deliberadamente no
-# expone nada mas que la app.
-#
-# No lleva HEALTHCHECK: en Kubernetes el chequeo lo hacen la readinessProbe y la
-# livenessProbe del Deployment, que ignoran por completo el HEALTHCHECK de Docker.
-
 FROM python:3.11-slim AS build
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -32,8 +25,6 @@ WORKDIR /app
 
 COPY --from=build /opt/venv /opt/venv
 
-# alembic viaja en la imagen para poder correr las migraciones como un Job de K8s
-# contra exactamente la misma version del codigo que se despliega.
 COPY alembic.ini ./
 COPY alembic ./alembic
 COPY app ./app

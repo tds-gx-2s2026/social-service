@@ -197,6 +197,32 @@ levanta él mismo, así el pipeline es autocontenido.
 - Secret `IDENTITY_SERVICE_PAT` configurado en **Settings → Secrets and variables → Actions**
   del repo, con un fine-grained PAT con permiso de solo lectura sobre `identity-service`.
 
+## Despliegue en Kubernetes
+
+El servicio corre en el cluster EKS `tds-cluster` (namespace `tds-group-2`). Los
+manifiestos viven en `k8s/` y los aplica el pipeline de CD: `configmap.yaml`,
+`secret.template.yaml` (renderizado con `envsubst` desde GitHub Secrets),
+`deployment.yaml` y `service.yaml`. El namespace y el Ingress viven en
+[`udesa-x/k8s/`](https://github.com/tds-gx-2s2026/udesa-x/tree/main/k8s) y los
+aplica un docente.
+
+- **Imagen**: `172786533418.dkr.ecr.us-east-2.amazonaws.com/tds-group-2/social-service:latest`,
+  construida con el `Dockerfile` productivo (`Dockerfile.test` sigue siendo la de
+  CI), con `imagePullPolicy: Always`.
+- **Base de datos**: PostgreSQL en Neon (endpoint directo, sin pooler). La
+  connection string, con `sslmode=require`, llega por el GitHub Secret
+  `DATABASE_URL`.
+- **Migraciones**: el initContainer `migrate` usa la misma imagen y corre
+  `alembic upgrade head` antes de levantar la app. Si falla, la app no arranca y
+  el error se ve con `kubectl logs <pod> -c migrate -n tds-group-2`.
+- **Probes**: liveness TCP (una base caída no se arregla reiniciando el pod) y
+  readiness sobre `/health` con `timeoutSeconds: 3`, porque hace un `SELECT 1`
+  contra Neon.
+- **Recursos**: requests `100m / 128Mi`, limits `500m / 512Mi`.
+
+El `.dockerignore` no puede excluir `tests/`: el CI construye la imagen de tests
+con `docker build -f Dockerfile.test .` desde el mismo contexto.
+
 ## Contrato social de perfil
 
 `GET /profiles/{userId}/social` requiere el Bearer del visitante. Devuelve
