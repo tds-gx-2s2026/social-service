@@ -1,0 +1,10 @@
+# Configuración no secreta de social. Cada clave se carga como variable de entorno.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: social-service-config
+  namespace: tds-group-2
+data:
+  # identity es interno: se llama por el DNS del cluster.
+  IDENTITY_SERVICE_URL: "http://identity-service:8080"
+  IDENTITY_SERVICE_TIMEOUT_MS: "2000"

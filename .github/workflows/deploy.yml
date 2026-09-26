@@ -1,0 +1,125 @@
+name: Deploy
+
+# Deploy normal: merge a main.
+# Rollback: Actions → Deploy → Run workflow, con el SHA completo de un commit anterior.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 'SHA completo (40 caracteres) a redesplegar. Vacío = último commit de main.'
+        required: false
+        default: ''
+
+# Nunca dos deploys a la vez; el segundo espera al primero.
+concurrency:
+  group: deploy-social-service
+  cancel-in-progress: false
+
+permissions:
+  id-token: write # OIDC: pedirle a AWS credenciales temporales
+  contents: read
+
+jobs:
+  deploy:
+    name: Build y deploy a EKS
+    runs-on: ubuntu-latest
+    env:
+      NAMESPACE: tds-group-2
+      AWS_REGION: ${{ secrets.AWS_REGION }}
+      IMAGE: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ secrets.AWS_REGION }}.amazonaws.com/tds-group-2/social-service
+      IMAGE_TAG: ${{ inputs.sha || github.sha }}
+      IS_ROLLBACK: ${{ github.event_name == 'workflow_dispatch' && inputs.sha != '' }}
+    steps:
+      - name: Validar SHA del rollback
+        if: env.IS_ROLLBACK == 'true'
+        run: |
+          if [[ ! "$IMAGE_TAG" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::El sha tiene que ser el SHA completo de 40 caracteres."
+            exit 1
+          fi
+
+      # En un rollback se hace checkout de ese commit, así manifests e imagen coinciden.
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.IMAGE_TAG }}
+
+      - name: Configurar credenciales de AWS (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          role-session-name: gha-tds-group-2-social-service
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Login a ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build y push de la imagen
+        if: env.IS_ROLLBACK != 'true'
+        run: |
+          docker build -t "$IMAGE:$IMAGE_TAG" .
+          docker push "$IMAGE:$IMAGE_TAG"
+
+      - name: Verificar que la imagen del rollback existe
+        if: env.IS_ROLLBACK == 'true'
+        run: |
+          if ! docker manifest inspect "$IMAGE:$IMAGE_TAG" > /dev/null; then
+            echo "::error::No existe la imagen $IMAGE_TAG en ECR (¿se borró o nunca se construyó?)."
+            exit 1
+          fi
+
+      - name: Instalar kubectl
+        uses: azure/setup-kubectl@v4
+
+      - name: Conectar kubectl al cluster
+        run: aws eks update-kubeconfig --region "$AWS_REGION" --name "${{ secrets.EKS_CLUSTER_NAME }}"
+
+      # Los archivos completados quedan en RUNNER_TEMP (fuera del repo) y nunca se imprimen.
+      - name: Completar plantillas
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          INTERNAL_API_KEY: ${{ secrets.INTERNAL_API_KEY }}
+        run: |
+          envsubst '${DATABASE_URL} ${INTERNAL_API_KEY}' \
+            < k8s/secret.template.yaml > "$RUNNER_TEMP/secret.yaml"
+          CONFIG_HASH=$(cat k8s/configmap.yaml "$RUNNER_TEMP/secret.yaml" | sha256sum | cut -c1-16)
+          # En un rollback no se migra (ver spec #68, migraciones compatibles hacia atrás).
+          if [ "$IS_ROLLBACK" = "true" ]; then RUN_MIGRATIONS=false; else RUN_MIGRATIONS=true; fi
+          export CONFIG_HASH RUN_MIGRATIONS
+          envsubst '${IMAGE} ${IMAGE_TAG} ${CONFIG_HASH} ${RUN_MIGRATIONS}' \
+            < k8s/deployment.yaml > "$RUNNER_TEMP/deployment.yaml"
+
+      - name: Aplicar manifests
+        run: |
+          kubectl apply -f k8s/configmap.yaml
+          kubectl apply -f "$RUNNER_TEMP/secret.yaml"
+          kubectl apply -f "$RUNNER_TEMP/deployment.yaml"
+          kubectl apply -f k8s/service.yaml
+
+      # Si la migración o el pod nuevo fallan, el job falla.
+      - name: Esperar el rollout
+        run: kubectl rollout status deployment/social-service -n "$NAMESPACE" --timeout=300s
+
+      - name: Logs si falló
+        if: failure()
+        run: |
+          kubectl logs deployment/social-service -n "$NAMESPACE" -c migrations --tail=50 || true
+          kubectl logs deployment/social-service -n "$NAMESPACE" -c social-service --tail=100 || true
+
+      - name: Resumen
+        if: always()
+        run: |
+          {
+            echo "### social-service"
+            echo "- Versión: \`$IMAGE_TAG\`"
+            echo "- Rollback: $IS_ROLLBACK"
+            echo "- Resultado: ${{ job.status }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # TODO(#186): activar cuando exista udesa-x/.github/workflows/smoke.yml.
+  # smoke:
+  #   needs: deploy
+  #   uses: tds-gx-2s2026/udesa-x/.github/workflows/smoke.yml@main
+  #   secrets: inherit

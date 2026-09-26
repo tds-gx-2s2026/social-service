@@ -1,0 +1,14 @@
+# Nombre interno estable. El gateway, identity y post llaman a
+# http://social-service:8000. No se expone en el Ingress.
+apiVersion: v1
+kind: Service
+metadata:
+  name: social-service
+  namespace: tds-group-2
+spec:
+  type: ClusterIP
+  selector:
+    app: social-service
+  ports:
+    - port: 8000
+      targetPort: 8000
