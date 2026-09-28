@@ -112,13 +112,16 @@ jobs:
         working-directory: identity-service
         # INTERNAL_API_KEY comes from job env (secret); docker compose reads it
         # from the environment.
+        # Solo identity-service y mailhog (postgres arranca por depends_on). El
+        # compose de identity también define sus propios contenedores de tests,
+        # que resetean la misma base y hacían que /auth/register devolviera 503.
         env:
           MAIL_HOST: mailhog
           DB_NAME: ""
           DB_USERNAME: ""
           DB_PASSWORD: ""
           DB_PORT: ""
-        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml up --build --wait
+        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml up --build --wait identity-service mailhog
 
       - name: Wait for identity-service health
         run: |
