@@ -2,6 +2,10 @@ name: Deploy
 
 # Deploy normal: merge a main.
 # Rollback: Actions → Deploy → Run workflow, con el SHA completo de un commit anterior.
+#
+# Los manifests (k8s/) usan la imagen :latest con imagePullPolicy: Always, como la guía.
+# Este pipeline publica cada versión con dos tags: :<sha> (fijo, para rollback) y :latest
+# (apunta a la versión desplegada). Después hace rollout restart para que el pod baje :latest.
 on:
   push:
     branches: [main]
@@ -27,6 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       NAMESPACE: tds-group-2
+      DEPLOYMENT: social-service
       AWS_REGION: ${{ secrets.AWS_REGION }}
       IMAGE: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ secrets.AWS_REGION }}.amazonaws.com/tds-group-2/social-service
       IMAGE_TAG: ${{ inputs.sha || github.sha }}
@@ -56,19 +61,32 @@ jobs:
       - name: Login a ECR
         uses: aws-actions/amazon-ecr-login@v2
 
-      - name: Build y push de la imagen
+      # El tag :<sha> es inmutable: si ya existe (re-run del mismo commit), no se reconstruye.
+      - name: Build y push de :sha
         if: env.IS_ROLLBACK != 'true'
         run: |
-          docker build -t "$IMAGE:$IMAGE_TAG" .
-          docker push "$IMAGE:$IMAGE_TAG"
+          if docker manifest inspect "$IMAGE:$IMAGE_TAG" > /dev/null 2>&1; then
+            echo "La imagen $IMAGE_TAG ya existe en ECR: no se reconstruye."
+          else
+            docker build -t "$IMAGE:$IMAGE_TAG" .
+            docker push "$IMAGE:$IMAGE_TAG"
+          fi
 
       - name: Verificar que la imagen del rollback existe
         if: env.IS_ROLLBACK == 'true'
         run: |
-          if ! docker manifest inspect "$IMAGE:$IMAGE_TAG" > /dev/null; then
+          if ! docker manifest inspect "$IMAGE:$IMAGE_TAG" > /dev/null 2>&1; then
             echo "::error::No existe la imagen $IMAGE_TAG en ECR (¿se borró o nunca se construyó?)."
             exit 1
           fi
+
+      # :latest es lo que piden los manifests. Se mueve a la versión que se despliega
+      # (la nueva, o la del rollback).
+      - name: Apuntar :latest a esta versión
+        run: |
+          docker pull "$IMAGE:$IMAGE_TAG"
+          docker tag "$IMAGE:$IMAGE_TAG" "$IMAGE:latest"
+          docker push "$IMAGE:latest"
 
       - name: Instalar kubectl
         uses: azure/setup-kubectl@v4
@@ -76,38 +94,34 @@ jobs:
       - name: Conectar kubectl al cluster
         run: aws eks update-kubeconfig --region "$AWS_REGION" --name "${{ secrets.EKS_CLUSTER_NAME }}"
 
-      # Los archivos completados quedan en RUNNER_TEMP (fuera del repo) y nunca se imprimen.
-      - name: Completar plantillas
+      # El Secret completado queda en RUNNER_TEMP (fuera del repo) y nunca se imprime.
+      - name: Completar el Secret
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           INTERNAL_API_KEY: ${{ secrets.INTERNAL_API_KEY }}
         run: |
           envsubst '${DATABASE_URL} ${INTERNAL_API_KEY}' \
             < k8s/secret.template.yaml > "$RUNNER_TEMP/secret.yaml"
-          CONFIG_HASH=$(cat k8s/configmap.yaml "$RUNNER_TEMP/secret.yaml" | sha256sum | cut -c1-16)
-          # En un rollback no se migra (ver spec #68, migraciones compatibles hacia atrás).
-          if [ "$IS_ROLLBACK" = "true" ]; then RUN_MIGRATIONS=false; else RUN_MIGRATIONS=true; fi
-          export CONFIG_HASH RUN_MIGRATIONS
-          envsubst '${IMAGE} ${IMAGE_TAG} ${CONFIG_HASH} ${RUN_MIGRATIONS}' \
-            < k8s/deployment.yaml > "$RUNNER_TEMP/deployment.yaml"
 
       - name: Aplicar manifests
         run: |
           kubectl apply -f k8s/configmap.yaml
           kubectl apply -f "$RUNNER_TEMP/secret.yaml"
-          kubectl apply -f "$RUNNER_TEMP/deployment.yaml"
+          kubectl apply -f k8s/deployment.yaml
           kubectl apply -f k8s/service.yaml
 
-      # Si la migración o el pod nuevo fallan, el job falla.
-      - name: Esperar el rollout
-        run: kubectl rollout status deployment/social-service -n "$NAMESPACE" --timeout=300s
+      # Como la imagen sigue siendo :latest, el pod no cambia solo: hay que reiniciarlo.
+      # Si el pod nuevo no queda sano, el job falla y el anterior sigue atendiendo.
+      - name: Reiniciar y esperar el rollout
+        run: |
+          kubectl rollout restart deployment/"$DEPLOYMENT" -n "$NAMESPACE"
+          kubectl rollout status deployment/"$DEPLOYMENT" -n "$NAMESPACE" --timeout=300s
 
       - name: Logs si falló
         if: failure()
         run: |
-          kubectl logs deployment/social-service -n "$NAMESPACE" -c migrations --tail=50 || true
-          kubectl logs deployment/social-service -n "$NAMESPACE" -c social-service --tail=100 || true
-
+          kubectl logs deployment/"$DEPLOYMENT" -n "$NAMESPACE" -c migrate --tail=50 || true
+          kubectl logs deployment/"$DEPLOYMENT" -n "$NAMESPACE" -c "$DEPLOYMENT" --tail=100 || true
       - name: Resumen
         if: always()
         run: |

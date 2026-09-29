@@ -348,20 +348,3 @@ warning) y la página se completa con la siguiente, igual que un id omitido.
 ruta es **sin barra final**. `GET /blocks/` responde `307` con `Location:
 /blocks`. Clientes que no reenvían el header `Authorization` al seguir un
 redirect terminarían en `401`: conviene pegarle directo a `/blocks`.
-
-## Despliegue continuo
-
-Cada push a `main` despliega el servicio en el cluster EKS de la cátedra con
-[`.github/workflows/deploy.yml`](.github/workflows/deploy.yml). Las decisiones
-están en `docs/specs/68-continuous-deployment.md` del repo `udesa-x`.
-
-- `Dockerfile` es la imagen productiva (uvicorn en el puerto 8000, sin root);
-  `Dockerfile.test` sigue siendo la de CI.
-- La imagen se publica en ECR con el SHA del commit como tag.
-- Los manifests están en [`k8s/`](k8s). Los secretos (`DATABASE_URL`,
-  `INTERNAL_API_KEY`) salen de GitHub Secrets; el repo solo tiene la plantilla.
-- Antes de arrancar, un initContainer con la misma imagen corre
-  `alembic upgrade head`. En un rollback no se ejecuta.
-- Las probes usan `GET /health`, que también verifica la conexión a Postgres.
-- Rollback: Actions → Deploy → *Run workflow* con el SHA completo de un commit
-  anterior.
