@@ -200,7 +200,8 @@ de los unit tests en `main` que imprime pytest-cov en `unit-tests` (`Total cover
 de `coverage.json`. `--cov-fail-under=85` compara ese total redondeado a entero, así que entre
 84.5% y 85% el job pasa y el badge muestra el valor exacto en rojo. Corre sólo si `unit-tests`
 pasó, es el único job con permiso de escritura (`GITHUB_TOKEN`, sin secrets nuevos) y los PRs no
-actualizan el badge (udesa-x#220).
+actualizan el badge (udesa-x#220). El script que lo publica tiene tests
+(`.github/scripts/coverage-badge.test.sh`) que corren al final de `unit-tests` en cada PR.
 
 ### Requisitos para que el pipeline funcione
 

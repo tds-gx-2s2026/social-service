@@ -59,9 +59,9 @@ jobs:
         run: .github/scripts/coverage-badge.test.sh
 
   # README coverage badge (udesa-x#220). Only on push to main and only after the
-  # unit gate passed: publishes to the `badges` branch the same total that
-  # --cov-fail-under just checked. It is the only job with write access; PRs
-  # never touch the badge.
+  # unit gate passed: publishes to the `badges` branch the exact total pytest-cov
+  # just computed (--cov-fail-under compares it rounded to an integer). It is the
+  # only job with write access; PRs never touch the badge.
   coverage-badge:
     needs: unit-tests
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
