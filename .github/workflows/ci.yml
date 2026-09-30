@@ -143,14 +143,17 @@ jobs:
       - name: Start identity-service (with MailHog)
         working-directory: identity-service
         # INTERNAL_API_KEY comes from job env (secret); docker compose reads it
-        # from the environment.
+        # from the environment. Only these services (plus their postgres): a
+        # bare `up` also starts identity's own test runners, whose Flyway test
+        # drops the public schema of that same database mid-run and makes
+        # identity answer 503 to these tests.
         env:
           MAIL_HOST: mailhog
           DB_NAME: ""
           DB_USERNAME: ""
           DB_PASSWORD: ""
           DB_PORT: ""
-        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml up --build --wait
+        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml up --build --wait identity-service mailhog
 
       - name: Wait for identity-service health
         run: |

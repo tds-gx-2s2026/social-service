@@ -188,6 +188,10 @@ entorno completo dentro del propio pipeline:
   migraciones de Alembic.
 - Levanta MailHog y `identity-service` real (build + run vía su propio `docker-compose.yml`),
   necesarios porque los integration tests registran y verifican usuarios reales contra Identity.
+  Nombra los servicios (`identity-service mailhog`): un `up` sin nombres arranca también los
+  runners de tests de Identity, y uno de sus tests borra el schema `public` de esa misma base
+  mientras corren los de social.
+- Si el job falla, muestra los logs de `identity-service` y de su Postgres.
 - Espera a que `identity-service` responda en `/actuator/health` antes de arrancar.
 - Corre `pytest tests/integration/` dentro de `social-service-tests`.
 
