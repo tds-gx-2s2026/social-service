@@ -1,5 +1,7 @@
 # social-service
 
+[![Cobertura de unit tests](https://github.com/tds-gx-2s2026/social-service/raw/badges/coverage.svg)](https://github.com/tds-gx-2s2026/social-service/actions/workflows/ci.yml)
+
 Microservicio de grafo social (follows, blocks) para UdeSA-X. Python/FastAPI + SQLAlchemy + PostgreSQL.
 
 ## Levantar el servicio localmente
@@ -158,7 +160,7 @@ Los integration tests limpian las tablas relevantes después de cada test (ver
 ## Pipeline de CI
 
 El workflow (`.github/workflows/ci.yml`) corre en cada Pull Request y en pushes a `main`, con
-tres jobs:
+tres jobs, más un cuarto que sólo corre en `main` (`coverage-badge`, abajo):
 
 ### 1. `lint`
 Construye `Dockerfile.test` y corre dentro del contenedor:
@@ -191,6 +193,13 @@ entorno completo dentro del propio pipeline:
 
 Este job no depende de que exista un ambiente de `identity-service` desplegado en otro lado — lo
 levanta él mismo, así el pipeline es autocontenido.
+
+### 4. `coverage-badge` (sólo en push a `main`)
+Publica el badge del principio de este README en la rama `badges`. Muestra el total de cobertura
+de los unit tests en `main`: el mismo número que `--cov-fail-under=85` acaba de controlar en
+`unit-tests`, leído de `coverage.json`. Corre sólo si `unit-tests` pasó, es el único job con
+permiso de escritura (`GITHUB_TOKEN`, sin secrets nuevos) y los PRs no actualizan el badge
+(udesa-x#220).
 
 ### Requisitos para que el pipeline funcione
 
