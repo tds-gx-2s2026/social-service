@@ -175,3 +175,10 @@ jobs:
             -e IDENTITY_SERVICE_TIMEOUT_MS=2000 \
             -e INTERNAL_API_KEY="$INTERNAL_API_KEY" \
             social-service-tests pytest tests/integration/
+
+      # Si identity responde 5xx, el motivo solo queda en los logs de sus
+      # contenedores: se muestran cuando el job falla.
+      - name: identity-service logs (on failure)
+        if: failure()
+        working-directory: identity-service
+        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml logs --no-color identity-service postgres
