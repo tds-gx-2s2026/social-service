@@ -41,6 +41,8 @@ jobs:
             pytest tests/unit/ --cov=app --cov-report=term-missing \
               --cov-report=xml:/reports/coverage.xml \
               --cov-report=json:/reports/coverage.json --cov-fail-under=85
+      - name: Test the badge script
+        run: .github/scripts/coverage-badge.test.sh
       - uses: actions/upload-artifact@v4
         with:
           name: coverage-report

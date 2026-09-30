@@ -18,6 +18,12 @@ tmp=
 
 render() {
   local pct value label=coverage color='#e05d44'
+  # Solo un número decimal: printf aceptaría '"Unknown"' (lo que reporta Vitest
+  # sin líneas medidas) como el código ASCII de la U, es decir 85.
+  if ! [[ $1 =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+    echo "porcentaje inválido: '$1'" >&2
+    return 1
+  fi
   # Mismo redondeo a dos decimales con el que Jest, Vitest y pytest-cov
   # informan el total.
   pct=$(printf '%.2f' "$1")
@@ -51,7 +57,16 @@ publish() {
   trap 'rm -rf "$tmp"' EXIT
   render "$1" "$tmp/coverage.svg"
 
-  if git fetch --quiet origin "refs/heads/$branch" 2>/dev/null; then
+  # Si no se puede leer la rama, no se puede saber si ya muestra un commit más
+  # nuevo: falla en vez de pisarla. ls-remote devuelve 2 si la rama no existe.
+  local found=0
+  git ls-remote --exit-code origin "refs/heads/$branch" >/dev/null || found=$?
+  if [ "$found" -ne 0 ] && [ "$found" -ne 2 ]; then
+    echo "No se pudo leer la rama $branch de origin." >&2
+    return 1
+  fi
+  if [ "$found" -eq 0 ]; then
+    git fetch --quiet origin "refs/heads/$branch"
     published=$(git show FETCH_HEAD:source-sha 2>/dev/null || true)
     if [ -n "$published" ] && [ "$published" != "$sha" ] &&
       git merge-base --is-ancestor "$sha" "$published" 2>/dev/null; then
