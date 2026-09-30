@@ -39,11 +39,14 @@ jobs:
             -v "$GITHUB_WORKSPACE:/reports" \
             social-service-tests \
             pytest tests/unit/ --cov=app --cov-report=term-missing \
-              --cov-report=xml:/reports/coverage.xml --cov-fail-under=85
+              --cov-report=xml:/reports/coverage.xml \
+              --cov-report=json:/reports/coverage.json --cov-fail-under=85
       - uses: actions/upload-artifact@v4
         with:
           name: coverage-report
-          path: coverage.xml
+          path: |
+            coverage.xml
+            coverage.json
       - name: Patch coverage gate (PR only)
         if: github.event_name == 'pull_request'
         run: |
@@ -52,6 +55,33 @@ jobs:
           diff-cover coverage.xml \
             --compare-branch=origin/${{ github.base_ref }} \
             --fail-under=85
+
+  # README coverage badge (udesa-x#220). Only on push to main and only after the
+  # unit gate passed: publishes to the `badges` branch the same total that
+  # --cov-fail-under just checked. It is the only job with write access; PRs
+  # never touch the badge.
+  coverage-badge:
+    needs: unit-tests
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: coverage-badge
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The script compares the measured commit with the one already shown.
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: coverage-report
+          path: ${{ runner.temp }}/coverage
+      - name: Publish the badge to the badges branch
+        run: |
+          pct=$(jq -e '.totals.percent_covered' "$RUNNER_TEMP/coverage/coverage.json")
+          .github/scripts/coverage-badge.sh publish "$pct"
 
   integration-tests:
     runs-on: ubuntu-latest
