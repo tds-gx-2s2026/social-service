@@ -196,10 +196,11 @@ levanta él mismo, así el pipeline es autocontenido.
 
 ### 4. `coverage-badge` (sólo en push a `main`)
 Publica el badge del principio de este README en la rama `badges`. Muestra el total de cobertura
-de los unit tests en `main`: el mismo número que `--cov-fail-under=85` acaba de controlar en
-`unit-tests`, leído de `coverage.json`. Corre sólo si `unit-tests` pasó, es el único job con
-permiso de escritura (`GITHUB_TOKEN`, sin secrets nuevos) y los PRs no actualizan el badge
-(udesa-x#220).
+de los unit tests en `main` que imprime pytest-cov en `unit-tests` (`Total coverage: …%`), leído
+de `coverage.json`. `--cov-fail-under=85` compara ese total redondeado a entero, así que entre
+84.5% y 85% el job pasa y el badge muestra el valor exacto en rojo. Corre sólo si `unit-tests`
+pasó, es el único job con permiso de escritura (`GITHUB_TOKEN`, sin secrets nuevos) y los PRs no
+actualizan el badge (udesa-x#220).
 
 ### Requisitos para que el pipeline funcione
 
