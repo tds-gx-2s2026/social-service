@@ -41,8 +41,6 @@ jobs:
             pytest tests/unit/ --cov=app --cov-report=term-missing \
               --cov-report=xml:/reports/coverage.xml \
               --cov-report=json:/reports/coverage.json --cov-fail-under=85
-      - name: Test the badge script
-        run: .github/scripts/coverage-badge.test.sh
       - uses: actions/upload-artifact@v4
         with:
           name: coverage-report
@@ -57,6 +55,8 @@ jobs:
           diff-cover coverage.xml \
             --compare-branch=origin/${{ github.base_ref }} \
             --fail-under=85
+      - name: Test the badge script
+        run: .github/scripts/coverage-badge.test.sh
 
   # README coverage badge (udesa-x#220). Only on push to main and only after the
   # unit gate passed: publishes to the `badges` branch the same total that
