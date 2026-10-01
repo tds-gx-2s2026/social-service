@@ -1,5 +1,7 @@
 # social-service
 
+[![Cobertura de unit tests](https://github.com/tds-gx-2s2026/social-service/raw/badges/coverage.svg)](https://github.com/tds-gx-2s2026/social-service/actions/workflows/ci.yml)
+
 Microservicio de grafo social (follows, blocks) para UdeSA-X. Python/FastAPI + SQLAlchemy + PostgreSQL.
 
 ## Levantar el servicio localmente
@@ -158,7 +160,7 @@ Los integration tests limpian las tablas relevantes después de cada test (ver
 ## Pipeline de CI
 
 El workflow (`.github/workflows/ci.yml`) corre en cada Pull Request y en pushes a `main`, con
-tres jobs:
+tres jobs, más un cuarto que sólo corre en `main` (`coverage-badge`, abajo):
 
 ### 1. `lint`
 Construye `Dockerfile.test` y corre dentro del contenedor:
@@ -186,11 +188,25 @@ entorno completo dentro del propio pipeline:
   migraciones de Alembic.
 - Levanta MailHog y `identity-service` real (build + run vía su propio `docker-compose.yml`),
   necesarios porque los integration tests registran y verifican usuarios reales contra Identity.
+  Nombra los servicios (`identity-service mailhog`): un `up` sin nombres arranca también los
+  runners de tests de Identity, y uno de sus tests borra el schema `public` de esa misma base
+  mientras corren los de social.
+- Si el job falla, muestra los logs de `identity-service` y de su Postgres.
 - Espera a que `identity-service` responda en `/actuator/health` antes de arrancar.
 - Corre `pytest tests/integration/` dentro de `social-service-tests`.
 
 Este job no depende de que exista un ambiente de `identity-service` desplegado en otro lado — lo
 levanta él mismo, así el pipeline es autocontenido.
+
+### 4. `coverage-badge` (sólo en push a `main`)
+Publica el badge del principio de este README en la rama `badges`. Muestra el total de cobertura
+de los unit tests en `main` que imprime pytest-cov en `unit-tests` (`Total coverage: …%`), leído
+de `coverage.json`. `--cov-fail-under=85` compara ese total redondeado a entero (con `round` de
+Python, que en 84.5 exacto redondea a 84), así que con más de 84.5% y menos de 85% el job pasa y
+el badge muestra el valor exacto en rojo. Corre sólo si `unit-tests`
+pasó, es el único job con permiso de escritura (`GITHUB_TOKEN`, sin secrets nuevos) y los PRs no
+actualizan el badge (udesa-x#220). El script que lo publica tiene tests
+(`.github/scripts/coverage-badge.test.sh`) que corren al final de `unit-tests` en cada PR.
 
 ### Requisitos para que el pipeline funcione
 

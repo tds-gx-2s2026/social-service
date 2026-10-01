@@ -39,11 +39,14 @@ jobs:
             -v "$GITHUB_WORKSPACE:/reports" \
             social-service-tests \
             pytest tests/unit/ --cov=app --cov-report=term-missing \
-              --cov-report=xml:/reports/coverage.xml --cov-fail-under=85
+              --cov-report=xml:/reports/coverage.xml \
+              --cov-report=json:/reports/coverage.json --cov-fail-under=85
       - uses: actions/upload-artifact@v4
         with:
           name: coverage-report
-          path: coverage.xml
+          path: |
+            coverage.xml
+            coverage.json
       - name: Patch coverage gate (PR only)
         if: github.event_name == 'pull_request'
         run: |
@@ -52,6 +55,35 @@ jobs:
           diff-cover coverage.xml \
             --compare-branch=origin/${{ github.base_ref }} \
             --fail-under=85
+      - name: Test the badge script
+        run: .github/scripts/coverage-badge.test.sh
+
+  # README coverage badge (udesa-x#220). Only on push to main and only after the
+  # unit gate passed: publishes to the `badges` branch the exact total pytest-cov
+  # just computed (--cov-fail-under compares it rounded to an integer). It is the
+  # only job with write access; PRs never touch the badge.
+  coverage-badge:
+    needs: unit-tests
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: coverage-badge
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The script compares the measured commit with the one already shown.
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: coverage-report
+          path: ${{ runner.temp }}/coverage
+      - name: Publish the badge to the badges branch
+        run: |
+          pct=$(jq -e '.totals.percent_covered' "$RUNNER_TEMP/coverage/coverage.json")
+          .github/scripts/coverage-badge.sh publish "$pct"
 
   integration-tests:
     runs-on: ubuntu-latest
@@ -111,7 +143,10 @@ jobs:
       - name: Start identity-service (with MailHog)
         working-directory: identity-service
         # INTERNAL_API_KEY comes from job env (secret); docker compose reads it
-        # from the environment.
+        # from the environment. Only these services (plus their postgres): a
+        # bare `up` also starts identity's own test runners, whose Flyway test
+        # drops the public schema of that same database mid-run and makes
+        # identity answer 503 to these tests.
         env:
           MAIL_HOST: mailhog
           DB_NAME: ""
@@ -143,3 +178,10 @@ jobs:
             -e IDENTITY_SERVICE_TIMEOUT_MS=2000 \
             -e INTERNAL_API_KEY="$INTERNAL_API_KEY" \
             social-service-tests pytest tests/integration/
+
+      # Si identity responde 5xx, el motivo solo queda en los logs de sus
+      # contenedores: se muestran cuando el job falla.
+      - name: identity-service logs (on failure)
+        if: failure()
+        working-directory: identity-service
+        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml logs --no-color identity-service postgres
