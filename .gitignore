@@ -4,3 +4,7 @@ __pycache__/
 .env
 .DS_Store
 .coverage
+
+# Secret de Kubernetes renderizado por el pipeline desde
+# k8s/secret.template.yaml. Tiene credenciales reales: NUNCA se commitea.
+k8s/secret.yaml

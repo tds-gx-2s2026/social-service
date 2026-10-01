@@ -118,7 +118,7 @@ jobs:
           DB_USERNAME: ""
           DB_PASSWORD: ""
           DB_PORT: ""
-        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml up --build --wait
+        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml up --build --wait identity-service postgres mailhog
 
       - name: Wait for identity-service health
         run: |
