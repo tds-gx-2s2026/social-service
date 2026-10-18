@@ -394,7 +394,7 @@ redirect terminarían en `401`: conviene pegarle directo a `/blocks`.
 ## Solicitudes de seguimiento
 
 Seguir a una cuenta privada deja la relación `PENDING`. Estas rutas son la vista
-del destinatario (#242; spec en `udesa-x/docs/specs/242-solicitudes-de-seguimiento.md`).
+del destinatario (tds-gx-2s2026/udesa-x#242).
 El actor siempre sale del token.
 
 | Método | Ruta | Auth | Descripción |

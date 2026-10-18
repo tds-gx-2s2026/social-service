@@ -97,7 +97,7 @@ async def approve_follow_request(
 ) -> FollowRequestApproveResponse:
     """PENDING -> ACCEPTED de forma atomica. Repetirlo sobre ACCEPTED devuelve 200.
 
-    No consulta a Identity (D3 del spec): si el solicitante elimino la cuenta y
+    No consulta a Identity: si el solicitante elimino la cuenta y
     el aviso todavia no llego, la fila puede quedar ACCEPTED hasta que el aviso
     la borre en cualquier estado (ADR 0005).
     """
