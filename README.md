@@ -390,3 +390,42 @@ warning) y la página se completa con la siguiente, igual que un id omitido.
 ruta es **sin barra final**. `GET /blocks/` responde `307` con `Location:
 /blocks`. Clientes que no reenvían el header `Authorization` al seguir un
 redirect terminarían en `401`: conviene pegarle directo a `/blocks`.
+
+## Denuncias de usuarios
+
+| Método | Ruta | Auth | Descripción |
+|---|---|---|---|
+| POST | `/reports/{userId}` | Bearer | Denuncia al usuario con un motivo. `400` si es uno mismo, `404` si el usuario no existe o ya está en revisión, `409` si el mismo usuario ya lo denunció en las últimas 24 horas, `422` si el motivo no es válido. |
+| GET | `/admin/reports?cursor=` | Bearer con rol `MODERATOR` o `SUPERADMIN` | Denuncias pendientes para el backoffice, de la más nueva a la más vieja, de a 20. `403` para otros roles. |
+
+El body de `POST /reports/{userId}` es `{"reason": "<motivo>"}`, con uno de
+`SPAM`, `HARASSMENT`, `INAPPROPRIATE_CONTENT` o `IMPERSONATION`. Responde `201`:
+
+```json
+{"id": "...", "reportedId": "...", "reason": "SPAM", "createdAt": "2026-10-16T12:00:00Z"}
+```
+
+`GET /admin/reports` responde `{"items": [...], "nextCursor": "..." | null}`,
+donde cada item tiene `id`, `reporterId`, `reportedId`, `reason` y `createdAt`.
+Los ids no vienen hidratados: el perfil público de Identity omite las cuentas en
+revisión, así que el backoffice las busca con el lookup administrativo de
+Identity.
+
+### Pase a "En revisión"
+
+Cuando una cuenta acumula denuncias pendientes de **5 cuentas distintas**, Social
+llama a `POST /internal/users/{userId}/under-review` de identity-service con
+`X-Internal-Api-Key`. Identity pasa la cuenta a `UNDER_REVIEW` y revoca todas sus
+sesiones y refresh tokens. Como el Gateway consulta el estado de la sesión en
+cada request ([ADR 0003](https://github.com/tds-gx-2s2026/udesa-x/blob/main/docs/adr/0003-gateway-unica-entrada-y-sesion-en-cada-request.md)),
+el access token vigente deja de servir en el request siguiente. Login y refresh
+responden `403` con `code: ACCOUNT_UNDER_REVIEW` mientras dure la revisión.
+
+Si Identity no confirma el cambio, la denuncia que cumplía el umbral no se guarda
+y el endpoint responde `503`. Las denuncias contra un mismo usuario se serializan
+con un advisory lock, para que dos denuncias simultáneas no cuenten cuatro cada
+una y nadie dispare la revisión.
+
+Una denuncia queda pendiente hasta que un administrador la resuelve
+(`resolved_at`). Las resueltas no cuentan para el umbral. Resolver el caso y
+reactivar la cuenta todavía no están implementados.

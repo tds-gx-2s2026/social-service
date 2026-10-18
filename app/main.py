@@ -4,13 +4,15 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.routers import blocks, follows, internal, profiles
+from app.routers import blocks, follows, internal, profiles, reports
 
 app = FastAPI(title="social-service")
 app.include_router(blocks.router)
 app.include_router(follows.router)
 app.include_router(internal.router)
 app.include_router(profiles.router)
+app.include_router(reports.router)
+app.include_router(reports.admin_router)
 
 
 @app.get("/health")

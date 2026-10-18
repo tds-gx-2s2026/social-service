@@ -28,7 +28,7 @@ def apply_migrations():
 def clean_database():
     yield
     with engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE follows, blocks RESTART IDENTITY CASCADE"))
+        connection.execute(text("TRUNCATE TABLE follows, blocks, reports RESTART IDENTITY CASCADE"))
 
 
 @pytest.fixture

@@ -2,9 +2,9 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from app.models import FollowStatus
+from app.models import FollowStatus, ReportReason
 
 
 class FollowResponse(BaseModel):
@@ -67,4 +67,32 @@ class FollowListItem(BaseModel):
 
 class FollowListResponse(BaseModel):
     items: list[FollowListItem]
+    nextCursor: str | None
+
+
+class ReportCreate(BaseModel):
+    reason: ReportReason
+
+
+class ReportResponse(BaseModel):
+    id: UUID
+    reportedId: UUID = Field(validation_alias="reported_id")
+    reason: ReportReason
+    createdAt: datetime = Field(validation_alias="created_at")
+
+    model_config = {"from_attributes": True}
+
+
+class AdminReportItem(BaseModel):
+    id: UUID
+    reporterId: UUID = Field(validation_alias="reporter_id")
+    reportedId: UUID = Field(validation_alias="reported_id")
+    reason: ReportReason
+    createdAt: datetime = Field(validation_alias="created_at")
+
+    model_config = {"from_attributes": True}
+
+
+class AdminReportListResponse(BaseModel):
+    items: list[AdminReportItem]
     nextCursor: str | None

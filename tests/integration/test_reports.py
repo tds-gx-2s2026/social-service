@@ -1,0 +1,264 @@
+"""Denuncias (#133) contra PostgreSQL real.
+
+Identity se reemplaza con dobles como en test_blocks.py: aca se prueba la
+persistencia, la ventana de 24 h, el conteo de denunciantes distintos y las
+constraints. El contrato HTTP de /internal/users/{id}/under-review se prueba
+del lado de identity-service.
+"""
+
+import threading
+import uuid
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from sqlalchemy.exc import IntegrityError
+
+from app.auth import AuthenticatedContext, get_current_user
+from app.main import app
+from app.models import Report, ReportReason
+from app.routers.reports import REVIEW_THRESHOLD
+
+AUTH_HEADER = {"Authorization": "Bearer test"}
+
+
+def authenticated_as(user_id: uuid.UUID, role: str = "USER"):
+    def override():
+        return AuthenticatedContext(sub=str(user_id), role=role, sid=str(uuid.uuid4()))
+
+    return override
+
+
+def _report(client, reporter, target, reason="SPAM", review=None):
+    app.dependency_overrides[get_current_user] = authenticated_as(reporter)
+    with (
+        patch("app.routers.reports.assert_user_exists", new=AsyncMock()),
+        patch("app.routers.reports.mark_under_review", new=review or AsyncMock()),
+    ):
+        return client.post(f"/reports/{target}", json={"reason": reason}, headers=AUTH_HEADER)
+
+
+def test_denunciar_persiste_el_motivo(client, db_session):
+    reporter, target = uuid.uuid4(), uuid.uuid4()
+
+    response = _report(client, reporter, target, "IMPERSONATION")
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["reportedId"] == str(target)
+    assert body["reason"] == "IMPERSONATION"
+    stored = db_session.query(Report).one()
+    assert (stored.reporter_id, stored.reported_id, stored.reason) == (
+        reporter,
+        target,
+        ReportReason.IMPERSONATION,
+    )
+    assert stored.resolved_at is None
+
+
+def test_motivo_fuera_de_la_lista_devuelve_422(client, db_session):
+    response = _report(client, uuid.uuid4(), uuid.uuid4(), "OTRO")
+
+    assert response.status_code == 422
+    assert db_session.query(Report).count() == 0
+
+
+def test_segunda_denuncia_al_mismo_usuario_en_24_horas_devuelve_409(client, db_session):
+    reporter, target = uuid.uuid4(), uuid.uuid4()
+    assert _report(client, reporter, target).status_code == 201
+
+    response = _report(client, reporter, target, "HARASSMENT")
+
+    assert response.status_code == 409
+    assert db_session.query(Report).count() == 1
+
+
+def test_pasadas_24_horas_se_puede_volver_a_denunciar(client, db_session):
+    reporter, target = uuid.uuid4(), uuid.uuid4()
+    db_session.add(
+        Report(
+            reporter_id=reporter,
+            reported_id=target,
+            reason=ReportReason.SPAM,
+            created_at=datetime.now(UTC) - timedelta(hours=24, minutes=1),
+        )
+    )
+    db_session.commit()
+
+    assert _report(client, reporter, target).status_code == 201
+    assert db_session.query(Report).count() == 2
+
+
+def test_la_quinta_cuenta_distinta_pone_la_cuenta_en_revision(client, db_session):
+    target = uuid.uuid4()
+    review = AsyncMock()
+
+    for _ in range(REVIEW_THRESHOLD - 1):
+        assert _report(client, uuid.uuid4(), target, review=review).status_code == 201
+    review.assert_not_awaited()
+
+    assert _report(client, uuid.uuid4(), target, review=review).status_code == 201
+    review.assert_awaited_once_with(str(target))
+
+
+def test_el_mismo_denunciante_repetido_cuenta_una_sola_vez(client, db_session):
+    target, repeat = uuid.uuid4(), uuid.uuid4()
+    old = datetime.now(UTC) - timedelta(days=3)
+    db_session.add_all(
+        [
+            Report(
+                reporter_id=repeat,
+                reported_id=target,
+                reason=ReportReason.SPAM,
+                created_at=old - timedelta(days=n),
+            )
+            for n in range(REVIEW_THRESHOLD)
+        ]
+    )
+    db_session.commit()
+    review = AsyncMock()
+
+    assert _report(client, uuid.uuid4(), target, review=review).status_code == 201
+
+    review.assert_not_awaited()
+
+
+def test_las_denuncias_resueltas_no_cuentan_para_el_umbral(client, db_session):
+    target = uuid.uuid4()
+    db_session.add_all(
+        [
+            Report(
+                reporter_id=uuid.uuid4(),
+                reported_id=target,
+                reason=ReportReason.SPAM,
+                resolved_at=datetime.now(UTC),
+            )
+            for _ in range(REVIEW_THRESHOLD)
+        ]
+    )
+    db_session.commit()
+    review = AsyncMock()
+
+    assert _report(client, uuid.uuid4(), target, review=review).status_code == 201
+
+    review.assert_not_awaited()
+
+
+def test_si_identity_falla_al_poner_en_revision_no_queda_la_denuncia(client, db_session):
+    from fastapi import HTTPException
+
+    target = uuid.uuid4()
+    for _ in range(REVIEW_THRESHOLD - 1):
+        _report(client, uuid.uuid4(), target)
+    failing = AsyncMock(side_effect=HTTPException(status_code=503, detail="down"))
+
+    response = _report(client, uuid.uuid4(), target, review=failing)
+
+    assert response.status_code == 503
+    db_session.expire_all()
+    assert db_session.query(Report).count() == REVIEW_THRESHOLD - 1
+
+
+def test_dos_denunciantes_simultaneos_en_el_umbral_disparan_la_revision(session_factory):
+    """La cuarta y la quinta llegan juntas: sin el lock cada una contaria cuatro."""
+    import asyncio
+
+    from app.routers.reports import create_report
+    from app.schemas import ReportCreate
+
+    target = uuid.uuid4()
+    setup = session_factory()
+    setup.add_all(
+        [
+            Report(reporter_id=uuid.uuid4(), reported_id=target, reason=ReportReason.SPAM)
+            for _ in range(REVIEW_THRESHOLD - 2)
+        ]
+    )
+    setup.commit()
+    setup.close()
+
+    review = AsyncMock()
+    barrier = threading.Barrier(2)
+    errors = []
+
+    def worker():
+        db = session_factory()
+        try:
+            barrier.wait()
+            asyncio.run(
+                create_report(
+                    target,
+                    ReportCreate(reason=ReportReason.SPAM),
+                    AuthenticatedContext(sub=str(uuid.uuid4()), role="USER", sid="s"),
+                    db,
+                )
+            )
+        except Exception as error:  # pragma: no cover - solo para reportar
+            errors.append(error)
+        finally:
+            db.close()
+
+    with (
+        patch("app.routers.reports.assert_user_exists", new=AsyncMock()),
+        patch("app.routers.reports.mark_under_review", new=review),
+    ):
+        threads = [threading.Thread(target=worker) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+    assert errors == []
+    assert review.await_count >= 1
+
+
+def test_la_base_rechaza_la_autodenuncia(db_session):
+    user = uuid.uuid4()
+    db_session.add(Report(reporter_id=user, reported_id=user, reason=ReportReason.SPAM))
+
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
+
+
+def test_admin_lista_solo_pendientes_de_la_mas_nueva_a_la_mas_vieja(client, db_session):
+    now = datetime.now(UTC)
+    older, newer = uuid.uuid4(), uuid.uuid4()
+    db_session.add_all(
+        [
+            Report(
+                id=older,
+                reporter_id=uuid.uuid4(),
+                reported_id=uuid.uuid4(),
+                reason=ReportReason.SPAM,
+                created_at=now - timedelta(hours=2),
+            ),
+            Report(
+                id=newer,
+                reporter_id=uuid.uuid4(),
+                reported_id=uuid.uuid4(),
+                reason=ReportReason.HARASSMENT,
+                created_at=now - timedelta(hours=1),
+            ),
+            Report(
+                reporter_id=uuid.uuid4(),
+                reported_id=uuid.uuid4(),
+                reason=ReportReason.SPAM,
+                resolved_at=now,
+            ),
+        ]
+    )
+    db_session.commit()
+    app.dependency_overrides[get_current_user] = authenticated_as(uuid.uuid4(), "MODERATOR")
+
+    response = client.get("/admin/reports", headers=AUTH_HEADER)
+
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()["items"]] == [str(newer), str(older)]
+    assert response.json()["nextCursor"] is None
+
+
+def test_usuario_comun_no_ve_las_denuncias(client):
+    app.dependency_overrides[get_current_user] = authenticated_as(uuid.uuid4())
+
+    assert client.get("/admin/reports", headers=AUTH_HEADER).status_code == 403
