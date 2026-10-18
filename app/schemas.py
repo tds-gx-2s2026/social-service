@@ -68,3 +68,16 @@ class FollowListItem(BaseModel):
 class FollowListResponse(BaseModel):
     items: list[FollowListItem]
     nextCursor: str | None
+
+
+class FollowRequestItem(BaseModel):
+    id: UUID
+    username: str
+    displayName: str
+    avatarUrl: str | None
+    requestedAt: datetime
+
+
+class FollowRequestListResponse(BaseModel):
+    items: list[FollowRequestItem]
+    nextCursor: str | None
