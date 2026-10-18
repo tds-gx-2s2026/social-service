@@ -390,3 +390,56 @@ warning) y la página se completa con la siguiente, igual que un id omitido.
 ruta es **sin barra final**. `GET /blocks/` responde `307` con `Location:
 /blocks`. Clientes que no reenvían el header `Authorization` al seguir un
 redirect terminarían en `401`: conviene pegarle directo a `/blocks`.
+
+## Solicitudes de seguimiento
+
+Seguir a una cuenta privada deja la relación `PENDING`. Estas rutas son la vista
+del destinatario (#242; spec en `udesa-x/docs/specs/242-solicitudes-de-seguimiento.md`).
+El actor siempre sale del token.
+
+| Método | Ruta | Auth | Descripción |
+|---|---|---|---|
+| GET | `/follow-requests?cursor=` | Bearer | Pendientes **recibidas**, de la más reciente a la más vieja, paginadas (20) e hidratadas contra Identity. |
+| POST | `/follow-requests/{requesterId}/approve` | Bearer | `PENDING → ACCEPTED`. Idempotente. |
+| DELETE | `/follow-requests/{requesterId}` | Bearer | Rechaza: borra la fila `PENDING`. Nunca borra un follow `ACCEPTED`. |
+
+### Cuerpos de respuesta
+
+`GET /follow-requests` responde `200`. `id` es el del **solicitante**, el mismo
+que se usa en approve y reject:
+
+```json
+{
+  "items": [
+    {
+      "id": "3c4d...",
+      "username": "@ana",
+      "displayName": "Ana",
+      "avatarUrl": null,
+      "requestedAt": "2026-10-18T12:00:00+00:00"
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+La paginación sigue las mismas reglas que `GET /blocks`: cursor opaco,
+`nextCursor: null` como única señal de fin, páginas cortas posibles cuando
+Identity omite cuentas, y `400 {"detail": "Invalid cursor"}`.
+
+| Caso | approve | reject |
+|---|---|---|
+| Fila `PENDING` | `200 {"status": "ACCEPTED", "followersCount": n}` | `200 {"rejected": true}` |
+| Fila ya `ACCEPTED` (reintento, o la cuenta pasó a pública) | `200` con el mismo cuerpo | `404`; el seguidor queda |
+| Sin fila, cancelada, bloqueo en cualquier dirección, cuenta eliminada o pedido de un tercero | `404 {"detail": "Follow request not found"}` | `404 {"detail": "Follow request not found"}` |
+
+El `404` es el mismo en todos los casos negativos, para no revelar relaciones
+ajenas. Un `requesterId` que no es UUID responde `422`.
+
+### Reintentos y carreras
+
+- **Reintentar approve** después de un timeout es seguro: si ya se aplicó, responde `200`.
+- **Reintentar reject** puede responder `404` si el primero ya se aplicó. El cliente lo trata como éxito y retira la fila.
+- Approve y reject toman el mismo lock del par que `POST /follows` y `POST /blocks`, y modifican la fila con un `UPDATE`/`DELETE` condicionado a `status = 'PENDING'`. Entre aprobar, rechazar y cancelar gana uno solo, y nunca hay filas duplicadas.
+- Un bloqueo concurrente espera a que la aprobación confirme y después borra el follow: nunca quedan bloqueo y follow vivos a la vez.
+- **Cuentas eliminadas:** aprobar no consulta a Identity. Si el solicitante borró su cuenta y el aviso `POST /internal/users/{id}/deleted` todavía no llegó, la fila puede quedar `ACCEPTED` hasta que el aviso la borre (consistencia eventual, ADR 0005). La lista no muestra a los eliminados porque Identity los omite.
