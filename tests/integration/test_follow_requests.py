@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 from app.auth import AuthenticatedContext, get_current_user
+from app.follow_counts import follow_counts
 from app.main import app
 from app.models import Block, Follow, FollowStatus
 from app.routers.internal import accept_all_pending, delete_user
@@ -87,6 +88,18 @@ def test_aprobar_habilita_al_solicitante_y_cuenta_el_seguidor(client, db_session
         social = client.get(f"/profiles/{owner}/social", headers=AUTH).json()
     assert social["viewerFollowStatus"] == "ACCEPTED"
     assert social["canViewPosts"] is True
+    db_session.expire_all()
+    assert follow_counts(db_session, requester).following == 1
+
+
+def test_id_de_solicitante_no_uuid_devuelve_422(client):
+    _as(uuid.uuid4())
+
+    approve = client.post("/follow-requests/no-es-un-uuid/approve", headers=AUTH)
+    reject = client.delete("/follow-requests/no-es-un-uuid", headers=AUTH)
+
+    assert approve.status_code == 422
+    assert reject.status_code == 422
 
 
 def test_aprobar_dos_veces_devuelve_200_y_una_sola_fila(client, db_session):
