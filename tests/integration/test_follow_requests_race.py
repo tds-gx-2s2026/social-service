@@ -62,6 +62,7 @@ def test_dos_aprobaciones_en_paralelo_dejan_una_fila(db_session, session_factory
         thread.start()
     for thread in threads:
         thread.join(timeout=10)
+    assert not any(thread.is_alive() for thread in threads), "un hilo quedo colgado"
 
     assert all(not isinstance(result, HTTPException) for result in results)
     assert [result.followersCount for result in results] == [1, 1]
@@ -92,6 +93,7 @@ def test_aprobar_contra_cancelar_nunca_deja_follow(db_session, session_factory):
         thread.start()
     for thread in threads:
         thread.join(timeout=10)
+    assert not any(thread.is_alive() for thread in threads), "un hilo quedo colgado"
 
     # Gane quien gane, cancelar borra la fila: si va despues, es un unfollow.
     db_session.expire_all()
@@ -105,7 +107,7 @@ def test_bloqueo_concurrente_con_la_aprobacion_no_deja_follow(db_session, sessio
     bloqueo_termino = threading.Event()
 
     def bloquear():
-        aprobacion_paso_el_chequeo.wait()
+        aprobacion_paso_el_chequeo.wait(timeout=10)
         with patch("app.routers.blocks.assert_user_exists", new=AsyncMock(return_value=None)):
             _call(session_factory, create_block, user_id=owner, current_user=_context(requester))
         bloqueo_termino.set()
@@ -118,10 +120,10 @@ def test_bloqueo_concurrente_con_la_aprobacion_no_deja_follow(db_session, sessio
         bloqueo_termino.wait(timeout=TURNO_DEL_OTRO)
         return resultado
 
-    hilo = threading.Thread(target=bloquear)
+    hilo = threading.Thread(target=bloquear, daemon=True)
     hilo.start()
     with patch("app.routers.follow_requests.pair_is_blocked", new=chequeo_que_cede_el_turno):
-        _call(
+        aprobacion = _call(
             session_factory,
             approve_follow_request,
             requester_id=requester,
@@ -129,6 +131,9 @@ def test_bloqueo_concurrente_con_la_aprobacion_no_deja_follow(db_session, sessio
         )
     hilo.join(timeout=10)
     assert not hilo.is_alive(), "el bloqueo concurrente nunca termino"
+    # Con el lock del par el bloqueo espera: la aprobacion siempre termina en 200.
+    assert not isinstance(aprobacion, HTTPException), "la aprobacion perdio la fila"
+    assert aprobacion.status == "ACCEPTED"
 
     db_session.expire_all()
     assert db_session.query(Block).count() == 1

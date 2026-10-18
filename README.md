@@ -431,7 +431,8 @@ Identity omite cuentas, y `400 {"detail": "Invalid cursor"}`.
 |---|---|---|
 | Fila `PENDING` | `200 {"status": "ACCEPTED", "followersCount": n}` | `200 {"rejected": true}` |
 | Fila ya `ACCEPTED` (reintento, o la cuenta pasó a pública) | `200` con el mismo cuerpo | `404`; el seguidor queda |
-| Sin fila, cancelada, bloqueo en cualquier dirección, cuenta eliminada o pedido de un tercero | `404 {"detail": "Follow request not found"}` | `404 {"detail": "Follow request not found"}` |
+| Sin fila (nunca existió, cancelada, rechazada, borrada por un bloqueo o por el aviso de baja) o pedido de un tercero | `404 {"detail": "Follow request not found"}` | `404 {"detail": "Follow request not found"}` |
+| Bloqueo en cualquier dirección con una fila `PENDING` heredada | `404`; la fila queda | `200 {"rejected": true}`; la borra |
 
 El `404` es el mismo en todos los casos negativos, para no revelar relaciones
 ajenas. Un `requesterId` que no es UUID responde `422`.
