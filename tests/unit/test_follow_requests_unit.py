@@ -13,9 +13,15 @@ import pytest
 from fastapi import HTTPException
 
 from app.auth import AuthenticatedContext
+from app.follow_counts import FollowCounts
 from app.hydrated_pages import PAGE_SIZE
 from app.models import Follow, FollowStatus
-from app.routers.follow_requests import list_follow_requests
+from app.routers.follow_requests import (
+    NOT_FOUND,
+    approve_follow_request,
+    list_follow_requests,
+    reject_follow_request,
+)
 
 
 def _context(user_id: uuid.UUID) -> AuthenticatedContext:
@@ -124,3 +130,108 @@ def test_lista_propaga_el_503_de_identity():
         asyncio.run(list_follow_requests(None, _context(viewer), db))
 
     assert caught.value.status_code == 503
+
+
+# --- approve / reject ---------------------------------------------------------
+
+
+def _transactional(blocked: bool = False):
+    """Parchea los helpers que tocan Postgres de verdad (advisory lock y bloqueo)."""
+    lock = MagicMock()
+    return lock, (
+        patch("app.routers.follow_requests.lock_user_pair", new=lock),
+        patch("app.routers.follow_requests.pair_is_blocked", return_value=blocked),
+        patch(
+            "app.routers.follow_requests.follow_counts",
+            return_value=FollowCounts(followers=7, following=0),
+        ),
+    )
+
+
+def _approve(db, requester, viewer, blocked=False):
+    lock, patches = _transactional(blocked)
+    with patches[0], patches[1], patches[2]:
+        result = asyncio.run(approve_follow_request(requester, _context(viewer), db))
+    return result, lock
+
+
+def test_aprobar_pendiente_la_acepta_y_devuelve_seguidores():
+    requester, viewer = uuid.uuid4(), uuid.uuid4()
+    db = MagicMock()
+    db.execute.return_value.rowcount = 1
+
+    result, lock = _approve(db, requester, viewer)
+
+    assert result.status == "ACCEPTED"
+    assert result.followersCount == 7
+    lock.assert_called_once_with(db, requester, viewer)
+    db.commit.assert_called_once()
+
+
+def test_aprobar_dos_veces_es_idempotente():
+    requester, viewer = uuid.uuid4(), uuid.uuid4()
+    db = MagicMock()
+    db.execute.return_value.rowcount = 0
+    # Ya no queda PENDING, pero la relacion existe ACCEPTED: es un reintento.
+    db.query.return_value.filter.return_value.first.return_value = (uuid.uuid4(),)
+
+    result, _ = _approve(db, requester, viewer)
+
+    assert result.status == "ACCEPTED"
+
+
+def test_aprobar_sin_solicitud_devuelve_404():
+    db = MagicMock()
+    db.execute.return_value.rowcount = 0
+    db.query.return_value.filter.return_value.first.return_value = None
+
+    with pytest.raises(HTTPException) as caught:
+        _approve(db, uuid.uuid4(), uuid.uuid4())
+
+    assert caught.value.status_code == 404
+    assert caught.value.detail == NOT_FOUND
+    db.commit.assert_not_called()
+
+
+def test_aprobar_con_bloqueo_devuelve_el_mismo_404_sin_tocar_la_fila():
+    db = MagicMock()
+
+    with pytest.raises(HTTPException) as caught:
+        _approve(db, uuid.uuid4(), uuid.uuid4(), blocked=True)
+
+    assert caught.value.status_code == 404
+    assert caught.value.detail == NOT_FOUND
+    db.execute.assert_not_called()
+    db.commit.assert_not_called()
+
+
+def _reject(db, requester, viewer):
+    lock, patches = _transactional()
+    with patches[0], patches[1], patches[2]:
+        result = asyncio.run(reject_follow_request(requester, _context(viewer), db))
+    return result, lock
+
+
+def test_rechazar_pendiente_la_borra():
+    requester, viewer = uuid.uuid4(), uuid.uuid4()
+    db = MagicMock()
+    db.execute.return_value.rowcount = 1
+
+    result, lock = _reject(db, requester, viewer)
+
+    assert result.rejected is True
+    lock.assert_called_once_with(db, requester, viewer)
+    db.commit.assert_called_once()
+
+
+def test_rechazar_sin_pendiente_devuelve_404():
+    # Cubre tambien el follow ya ACCEPTED: el DELETE filtra por PENDING y no lo toca.
+    db = MagicMock()
+    db.execute.return_value.rowcount = 0
+
+    with pytest.raises(HTTPException) as caught:
+        _reject(db, uuid.uuid4(), uuid.uuid4())
+
+    assert caught.value.status_code == 404
+    assert caught.value.detail == NOT_FOUND
+    db.commit.assert_not_called()

@@ -81,3 +81,12 @@ class FollowRequestItem(BaseModel):
 class FollowRequestListResponse(BaseModel):
     items: list[FollowRequestItem]
     nextCursor: str | None
+
+
+class FollowRequestApproveResponse(BaseModel):
+    status: Literal["ACCEPTED"] = "ACCEPTED"
+    followersCount: int
+
+
+class FollowRequestRejectResponse(BaseModel):
+    rejected: bool = True
