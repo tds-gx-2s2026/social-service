@@ -1,6 +1,6 @@
 """
 Unit tests para POST /reports/{user_id}, GET /admin/reports y el cliente de
-moderacion de Identity (#133).
+moderacion de Identity (#133), y para casos, descartar y resolver (#163).
 
 Mismo aislamiento que test_blocks_unit.py: sesion de DB -> MagicMock, llamadas
 a Identity -> unittest.mock.patch, y los handlers se llaman directo.
@@ -9,6 +9,7 @@ a Identity -> unittest.mock.patch, y los handlers se llaman directo.
 import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -16,14 +17,17 @@ import pytest
 from fastapi import HTTPException
 
 from app.auth import AuthenticatedContext
-from app.identity_moderation import mark_under_review
-from app.models import Report, ReportReason
+from app.identity_moderation import clear_review, mark_under_review
+from app.models import Report, ReportReason, ReportStatus
 from app.routers.reports import (
     PAGE_SIZE,
     REVIEW_THRESHOLD,
     create_report,
+    dismiss_report,
     list_pending_reports,
+    list_report_cases,
     require_moderator,
+    resolve_case,
 )
 from app.schemas import ReportCreate
 
@@ -263,3 +267,282 @@ def test_mark_under_review_falla_cerrado(client, api_key, status):
     with pytest.raises(HTTPException) as caught:
         _run_review(client, api_key)
     assert caught.value.status_code == status
+
+
+# --- clear_review ----------------------------------------------------------
+
+
+def _run_clear(client: _FakeClient, api_key: str = "key"):
+    with (
+        patch("app.identity_moderation.httpx.AsyncClient", return_value=client),
+        patch("app.auth.INTERNAL_API_KEY", api_key),
+        patch("app.auth.IDENTITY_SERVICE_URL", "http://identity"),
+    ):
+        asyncio.run(clear_review("abc"))
+
+
+def test_clear_review_llama_al_endpoint_interno_con_api_key():
+    client = _FakeClient(httpx.Response(204))
+
+    _run_clear(client)
+
+    assert client.calls == [
+        ("http://identity/internal/users/abc/review-cleared", {"X-Internal-Api-Key": "key"})
+    ]
+
+
+@pytest.mark.parametrize("status", [204, 404])
+def test_clear_review_acepta_204_y_404(status):
+    # D11: un 404 de Identity es "nada que reactivar" y el caso se cierra igual.
+    _run_clear(_FakeClient(httpx.Response(status)))
+
+
+@pytest.mark.parametrize(
+    ("client", "api_key"),
+    [
+        (_FakeClient(httpx.Response(204)), ""),
+        (_FakeClient(error=httpx.ConnectError("down")), "key"),
+        (_FakeClient(httpx.Response(500)), "key"),
+        (_FakeClient(httpx.Response(200)), "key"),
+    ],
+)
+def test_clear_review_falla_cerrado(client, api_key):
+    with pytest.raises(HTTPException) as caught:
+        _run_clear(client, api_key)
+    assert caught.value.status_code == 503
+
+
+# --- list_report_cases -------------------------------------------------------
+
+
+def _group(reported: uuid.UUID, reporters: int, last: datetime) -> SimpleNamespace:
+    return SimpleNamespace(reported_id=reported, reporter_count=reporters, last_reported_at=last)
+
+
+def _cases_db(groups, reports) -> MagicMock:
+    db = MagicMock()
+    grouped = db.query.return_value.filter.return_value.group_by.return_value
+    grouped.order_by.return_value.offset.return_value.limit.return_value.all.return_value = groups
+    db.query.return_value.filter.return_value.order_by.return_value.all.return_value = reports
+    return db
+
+
+def test_casos_sin_mas_paginas_arma_conteos_y_motivos():
+    target = uuid.uuid4()
+    reports = _reports(3)
+    for report, reason in zip(
+        reports, (ReportReason.SPAM, ReportReason.SPAM, ReportReason.IMPERSONATION)
+    ):
+        report.reported_id, report.reason = target, reason
+    db = _cases_db([_group(target, 3, reports[0].created_at)], reports)
+
+    response = asyncio.run(list_report_cases(0, _context(uuid.uuid4(), "MODERATOR"), db))
+
+    assert (response.page, response.hasNext) == (0, False)
+    case = response.items[0]
+    assert (case.reporterCount, case.reportCount) == (3, 3)
+    assert case.reasons == {ReportReason.SPAM: 2, ReportReason.IMPERSONATION: 1}
+    assert [r.id for r in case.reports] == [r.id for r in reports]
+
+
+def test_casos_con_mas_paginas_recorta_y_marca_has_next():
+    now = datetime(2026, 10, 1, tzinfo=UTC)
+    groups = [_group(uuid.uuid4(), 1, now) for _ in range(PAGE_SIZE + 1)]
+    db = _cases_db(groups, [])
+
+    response = asyncio.run(list_report_cases(1, _context(uuid.uuid4(), "SUPERADMIN"), db))
+
+    assert len(response.items) == PAGE_SIZE
+    assert (response.page, response.hasNext) == (1, True)
+
+
+def test_casos_pagina_vacia_no_consulta_las_denuncias():
+    db = _cases_db([], [])
+
+    response = asyncio.run(list_report_cases(7, _context(uuid.uuid4(), "MODERATOR"), db))
+
+    assert response.items == []
+    assert (response.page, response.hasNext) == (7, False)
+    assert db.query.call_count == 1
+
+
+# --- dismiss_report ----------------------------------------------------------
+
+
+def _dismiss_db(report, remaining: int = 1) -> MagicMock:
+    db = MagicMock()
+    db.get.return_value = report
+    chain = db.query.return_value.filter.return_value
+    chain.with_for_update.return_value.populate_existing.return_value.one.return_value = report
+    chain.scalar.return_value = remaining
+    return db
+
+
+def _pending(reported: uuid.UUID, status: ReportStatus = ReportStatus.PENDING) -> Report:
+    return Report(
+        id=uuid.uuid4(),
+        reporter_id=uuid.uuid4(),
+        reported_id=reported,
+        reason=ReportReason.SPAM,
+        status=status,
+    )
+
+
+def _run_dismiss(report_id, moderator, db, clear=None):
+    clear = clear or AsyncMock()
+    with patch("app.routers.reports.clear_review", new=clear):
+        result = asyncio.run(dismiss_report(report_id, _context(moderator, "MODERATOR"), db))
+    return result, clear
+
+
+def test_descartar_marca_la_denuncia_y_confirma():
+    moderator = uuid.uuid4()
+    report = _pending(uuid.uuid4())
+    db = _dismiss_db(report)
+
+    result, _ = _run_dismiss(report.id, moderator, db)
+
+    assert result is report
+    assert report.status == ReportStatus.DISMISSED
+    assert report.resolved_at is not None
+    assert report.resolved_by == moderator
+    db.commit.assert_called_once()
+
+
+def test_descartar_toma_el_lock_del_usuario_antes_que_la_fila():
+    report = _pending(uuid.uuid4())
+    db = _dismiss_db(report)
+
+    _run_dismiss(report.id, uuid.uuid4(), db)
+
+    assert db.execute.call_args.args[1] == {"key": f"report-target:{report.reported_id}"}
+    calls = [name for name, _args, _kwargs in db.mock_calls]
+    assert calls.index("execute") < calls.index("query().filter().with_for_update")
+
+
+def test_descartar_la_ultima_pendiente_saca_la_revision():
+    report = _pending(uuid.uuid4())
+    db = _dismiss_db(report, remaining=0)
+    order = []
+    clear = AsyncMock(side_effect=lambda _id: order.append("clear"))
+    db.commit.side_effect = lambda: order.append("commit")
+
+    result, _ = _run_dismiss(report.id, uuid.uuid4(), db, clear)
+
+    assert result.status == ReportStatus.DISMISSED
+    clear.assert_awaited_once_with(str(report.reported_id))
+    assert order == ["clear", "commit"]
+
+
+def test_descartar_con_otras_pendientes_no_llama_a_identity():
+    report = _pending(uuid.uuid4())
+    db = _dismiss_db(report, remaining=2)
+
+    _, clear = _run_dismiss(report.id, uuid.uuid4(), db)
+
+    clear.assert_not_awaited()
+    db.commit.assert_called_once()
+
+
+def test_descartar_la_ultima_si_identity_falla_no_descarta():
+    report = _pending(uuid.uuid4())
+    db = _dismiss_db(report, remaining=0)
+    clear = AsyncMock(side_effect=HTTPException(status_code=503, detail="down"))
+
+    with pytest.raises(HTTPException) as caught:
+        _run_dismiss(report.id, uuid.uuid4(), db, clear)
+
+    assert caught.value.status_code == 503
+    db.rollback.assert_called_once()
+    db.commit.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("own", "status", "expected"),
+    [
+        (None, None, 404),
+        (True, ReportStatus.PENDING, 403),
+        (False, ReportStatus.RESOLVED, 409),
+        (False, ReportStatus.DISMISSED, 409),
+    ],
+)
+def test_descartar_rechaza_sin_cambiar_nada(own, status, expected):
+    moderator = uuid.uuid4()
+    report = None if own is None else _pending(moderator if own else uuid.uuid4(), status)
+    db = _dismiss_db(report)
+
+    with pytest.raises(HTTPException) as caught:
+        _run_dismiss(uuid.uuid4(), moderator, db)
+
+    assert caught.value.status_code == expected
+    db.commit.assert_not_called()
+
+
+# --- resolve_case ------------------------------------------------------------
+
+
+def _resolve_db(updated: int) -> MagicMock:
+    db = MagicMock()
+    db.query.return_value.filter.return_value.update.return_value = updated
+    return db
+
+
+def _run_resolve(target, moderator, db, clear=None):
+    clear = clear or AsyncMock()
+    with patch("app.routers.reports.clear_review", new=clear):
+        result = asyncio.run(resolve_case(target, _context(moderator, "SUPERADMIN"), db))
+    return result, clear
+
+
+def test_resolver_cierra_las_pendientes_y_reactiva_antes_de_confirmar():
+    target, moderator = uuid.uuid4(), uuid.uuid4()
+    db = _resolve_db(3)
+    order = []
+    clear = AsyncMock(side_effect=lambda _id: order.append("clear"))
+    db.commit.side_effect = lambda: order.append("commit")
+
+    result, _ = _run_resolve(target, moderator, db, clear)
+
+    assert (result.reportedId, result.resolvedCount) == (target, 3)
+    clear.assert_awaited_once_with(str(target))
+    assert order == ["clear", "commit"]
+    assert db.execute.call_args.args[1] == {"key": f"report-target:{target}"}
+    values = db.query.return_value.filter.return_value.update.call_args.args[0]
+    assert values[Report.status] == ReportStatus.RESOLVED
+    assert values[Report.resolved_by] == moderator
+
+
+def test_resolver_caso_propio_devuelve_403_sin_tocar_la_base():
+    moderator = uuid.uuid4()
+    db = MagicMock()
+
+    with pytest.raises(HTTPException) as caught:
+        _run_resolve(moderator, moderator, db)
+
+    assert caught.value.status_code == 403
+    db.execute.assert_not_called()
+    db.query.assert_not_called()
+
+
+def test_resolver_sin_pendientes_devuelve_404_y_no_llama_a_identity():
+    db = _resolve_db(0)
+    clear = AsyncMock()
+
+    with pytest.raises(HTTPException) as caught:
+        _run_resolve(uuid.uuid4(), uuid.uuid4(), db, clear)
+
+    assert caught.value.status_code == 404
+    db.rollback.assert_called_once()
+    clear.assert_not_awaited()
+
+
+def test_resolver_si_identity_no_confirma_se_revierte():
+    db = _resolve_db(2)
+    clear = AsyncMock(side_effect=HTTPException(status_code=503, detail="down"))
+
+    with pytest.raises(HTTPException) as caught:
+        _run_resolve(uuid.uuid4(), uuid.uuid4(), db, clear)
+
+    assert caught.value.status_code == 503
+    db.rollback.assert_called_once()
+    db.commit.assert_not_called()
