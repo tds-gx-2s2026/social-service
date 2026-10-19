@@ -31,6 +31,13 @@ class ProfileSocialResponse(BaseModel):
     canViewPosts: bool
 
 
+class FollowCountsResponse(BaseModel):
+    """Contadores para el detalle de usuario del Backoffice (udesa-x#53)."""
+
+    followers: int
+    following: int
+
+
 class BlockResponse(BaseModel):
     id: UUID
     blocker_id: UUID

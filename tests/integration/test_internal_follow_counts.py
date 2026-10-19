@@ -39,6 +39,8 @@ def test_usuario_sin_relaciones_devuelve_ceros(client, monkeypatch):
 
     response = client.get(f"/internal/users/{uuid.uuid4()}/follow-counts", headers=KEY_HEADER)
 
+    # Un id sin relaciones no es un 404: si el usuario existe lo decide identity.
+    assert response.status_code == 200
     assert response.json() == {"followers": 0, "following": 0}
 
 

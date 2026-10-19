@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 from app.follow_counts import FollowCounts
 from app.routers import internal as internal_module
 from app.routers.internal import user_follow_counts
+from app.schemas import FollowCountsResponse
 
 
 def test_devuelve_seguidores_y_seguidos_del_usuario(monkeypatch):
@@ -27,5 +28,12 @@ def test_devuelve_seguidores_y_seguidos_del_usuario(monkeypatch):
 
     result = user_follow_counts(user_id, db)
 
-    assert result == {"followers": 7, "following": 3}
+    assert result == FollowCountsResponse(followers=7, following=3)
     assert calls == [(db, user_id)]
+
+
+def test_la_ruta_declara_el_modelo_de_respuesta():
+    # El contrato queda en el OpenAPI y FastAPI valida la salida, como en el perfil.
+    route = next(r for r in internal_module.router.routes if r.path.endswith("/follow-counts"))
+
+    assert route.response_model is FollowCountsResponse

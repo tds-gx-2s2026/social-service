@@ -9,6 +9,7 @@ from app.auth import AuthenticatedContext, get_current_user, verify_internal_ser
 from app.database import get_db
 from app.follow_counts import follow_counts
 from app.models import Block, Follow, FollowStatus
+from app.schemas import FollowCountsResponse
 
 router = APIRouter(prefix="/internal", tags=["internal"])
 
@@ -152,9 +153,10 @@ def blocked_ids(viewer_id: UUID, db: Session = Depends(get_db)):
 
 @router.get(
     "/users/{user_id}/follow-counts",
+    response_model=FollowCountsResponse,
     dependencies=[Depends(verify_internal_service)],
 )
-def user_follow_counts(user_id: UUID, db: Session = Depends(get_db)):
+def user_follow_counts(user_id: UUID, db: Session = Depends(get_db)) -> FollowCountsResponse:
     """Seguidores y seguidos de un usuario, para el detalle del Backoffice (udesa-x#53).
 
     Lo llama identity con la API key interna. Cuenta solo follows ACCEPTED, la
@@ -162,4 +164,4 @@ def user_follow_counts(user_id: UUID, db: Session = Depends(get_db)):
     social no sabe si el usuario existe, eso lo decide identity.
     """
     counts = follow_counts(db, user_id)
-    return {"followers": counts.followers, "following": counts.following}
+    return FollowCountsResponse(followers=counts.followers, following=counts.following)
