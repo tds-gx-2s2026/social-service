@@ -96,3 +96,27 @@ class AdminReportItem(BaseModel):
 class AdminReportListResponse(BaseModel):
     items: list[AdminReportItem]
     nextCursor: str | None
+
+
+class AdminCaseReport(BaseModel):
+    id: UUID
+    reporterId: UUID = Field(validation_alias="reporter_id")
+    reason: ReportReason
+    createdAt: datetime = Field(validation_alias="created_at")
+
+    model_config = {"from_attributes": True}
+
+
+class AdminReportCase(BaseModel):
+    reportedId: UUID
+    reporterCount: int
+    reportCount: int
+    reasons: dict[ReportReason, int]
+    lastReportedAt: datetime
+    reports: list[AdminCaseReport]
+
+
+class AdminReportCasePage(BaseModel):
+    items: list[AdminReportCase]
+    page: int
+    hasNext: bool

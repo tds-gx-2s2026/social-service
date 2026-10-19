@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.auth import AuthenticatedContext, get_current_user
 from app.main import app
-from app.models import Report, ReportReason
+from app.models import Report, ReportReason, ReportStatus
 from app.routers.reports import REVIEW_THRESHOLD
 
 AUTH_HEADER = {"Authorization": "Bearer test"}
@@ -131,6 +131,7 @@ def test_las_denuncias_resueltas_no_cuentan_para_el_umbral(client, db_session):
                 reporter_id=uuid.uuid4(),
                 reported_id=target,
                 reason=ReportReason.SPAM,
+                status=ReportStatus.RESOLVED,
                 resolved_at=datetime.now(UTC),
             )
             for _ in range(REVIEW_THRESHOLD)
@@ -304,6 +305,7 @@ def test_admin_lista_solo_pendientes_de_la_mas_nueva_a_la_mas_vieja(client, db_s
                 reporter_id=uuid.uuid4(),
                 reported_id=uuid.uuid4(),
                 reason=ReportReason.SPAM,
+                status=ReportStatus.RESOLVED,
                 resolved_at=now,
             ),
         ]
@@ -322,3 +324,192 @@ def test_usuario_comun_no_ve_las_denuncias(client):
     app.dependency_overrides[get_current_user] = authenticated_as(uuid.uuid4())
 
     assert client.get("/admin/reports", headers=AUTH_HEADER).status_code == 403
+
+
+# --- GET /admin/reports/cases (#163) ---------------------------------------
+
+
+def _seed_case(db_session, reported, reporters, *, reason=ReportReason.SPAM, last=None, **extra):
+    """Siembra una denuncia pendiente de cada denunciante contra `reported`."""
+    last = last or datetime.now(UTC)
+    db_session.add_all(
+        [
+            Report(
+                reporter_id=reporter,
+                reported_id=reported,
+                reason=reason,
+                created_at=last - timedelta(minutes=index),
+                **extra,
+            )
+            for index, reporter in enumerate(reporters)
+        ]
+    )
+    db_session.commit()
+
+
+def _get_cases(client, page=None):
+    app.dependency_overrides[get_current_user] = authenticated_as(uuid.uuid4(), "MODERATOR")
+    params = {} if page is None else {"page": page}
+    return client.get("/admin/reports/cases", params=params, headers=AUTH_HEADER)
+
+
+def test_casos_ordenados_por_denunciantes_distintos(client, db_session):
+    a, b, c = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    _seed_case(db_session, a, [uuid.uuid4() for _ in range(3)])
+    _seed_case(db_session, b, [uuid.uuid4()])
+    _seed_case(db_session, c, [uuid.uuid4() for _ in range(2)])
+
+    response = _get_cases(client)
+
+    assert response.status_code == 200
+    assert [item["reportedId"] for item in response.json()["items"]] == [str(a), str(c), str(b)]
+
+
+def test_casos_desempatan_por_denuncia_mas_reciente(client, db_session):
+    now = datetime.now(UTC)
+    a, b = uuid.uuid4(), uuid.uuid4()
+    _seed_case(db_session, a, [uuid.uuid4() for _ in range(2)], last=now - timedelta(hours=3))
+    _seed_case(db_session, b, [uuid.uuid4() for _ in range(2)], last=now - timedelta(hours=1))
+
+    response = _get_cases(client)
+
+    assert [item["reportedId"] for item in response.json()["items"]] == [str(b), str(a)]
+
+
+def test_mismo_denunciante_repetido_no_suma_severidad(client, db_session):
+    now = datetime.now(UTC)
+    x, y = uuid.uuid4(), uuid.uuid4()
+    repeated = uuid.uuid4()
+    db_session.add_all(
+        [
+            Report(
+                reporter_id=repeated,
+                reported_id=x,
+                reason=ReportReason.SPAM,
+                created_at=now - timedelta(days=days),
+            )
+            for days in (1, 3, 5)
+        ]
+    )
+    db_session.commit()
+    _seed_case(db_session, y, [uuid.uuid4() for _ in range(2)], last=now - timedelta(days=10))
+
+    items = _get_cases(client).json()["items"]
+
+    assert [item["reportedId"] for item in items] == [str(y), str(x)]
+    assert items[1]["reporterCount"] == 1
+    assert items[1]["reportCount"] == 3
+
+
+def test_caso_trae_desglose_de_motivos_y_denuncias_pendientes(client, db_session):
+    now = datetime.now(UTC)
+    target = uuid.uuid4()
+    db_session.add_all(
+        [
+            Report(
+                id=uuid.uuid4(),
+                reporter_id=uuid.uuid4(),
+                reported_id=target,
+                reason=reason,
+                created_at=now - timedelta(hours=hours),
+            )
+            for hours, reason in (
+                (3, ReportReason.SPAM),
+                (2, ReportReason.HARASSMENT),
+                (1, ReportReason.SPAM),
+            )
+        ]
+    )
+    db_session.commit()
+    newest_first = [
+        str(row.id) for row in db_session.query(Report).order_by(Report.created_at.desc()).all()
+    ]
+
+    case = _get_cases(client).json()["items"][0]
+
+    assert case["reasons"] == {"SPAM": 2, "HARASSMENT": 1}
+    assert [report["id"] for report in case["reports"]] == newest_first
+    assert case["reports"][0]["createdAt"] == case["lastReportedAt"]
+
+
+def test_casos_excluyen_denuncias_cerradas(client, db_session):
+    now = datetime.now(UTC)
+    target, only_closed = uuid.uuid4(), uuid.uuid4()
+    _seed_case(db_session, target, [uuid.uuid4()])
+    _seed_case(db_session, target, [uuid.uuid4()], status=ReportStatus.RESOLVED, resolved_at=now)
+    _seed_case(db_session, target, [uuid.uuid4()], status=ReportStatus.DISMISSED, resolved_at=now)
+    _seed_case(
+        db_session, only_closed, [uuid.uuid4()], status=ReportStatus.RESOLVED, resolved_at=now
+    )
+
+    items = _get_cases(client).json()["items"]
+
+    assert [item["reportedId"] for item in items] == [str(target)]
+    assert items[0]["reporterCount"] == 1
+    assert items[0]["reportCount"] == 1
+    assert len(items[0]["reports"]) == 1
+
+
+def test_denuncia_nueva_tras_resolver_abre_caso_desde_cero(client, db_session):
+    now = datetime.now(UTC)
+    target = uuid.uuid4()
+    _seed_case(
+        db_session,
+        target,
+        [uuid.uuid4() for _ in range(3)],
+        status=ReportStatus.RESOLVED,
+        resolved_at=now,
+    )
+    _seed_case(db_session, target, [uuid.uuid4()])
+
+    case = _get_cases(client).json()["items"][0]
+
+    assert case["reporterCount"] == 1
+    assert case["reportCount"] == 1
+
+
+def test_casos_paginan_de_a_20(client, db_session):
+    for _ in range(21):
+        _seed_case(db_session, uuid.uuid4(), [uuid.uuid4()])
+
+    first = _get_cases(client).json()
+    second = _get_cases(client, page=1).json()
+
+    assert (len(first["items"]), first["page"], first["hasNext"]) == (20, 0, True)
+    assert (len(second["items"]), second["page"], second["hasNext"]) == (1, 1, False)
+    first_ids = {item["reportedId"] for item in first["items"]}
+    assert second["items"][0]["reportedId"] not in first_ids
+
+
+def test_pagina_fuera_de_rango_devuelve_vacia(client, db_session):
+    _seed_case(db_session, uuid.uuid4(), [uuid.uuid4()])
+
+    body = _get_cases(client, page=5).json()
+
+    assert body == {"items": [], "page": 5, "hasNext": False}
+
+
+def test_pagina_negativa_devuelve_422(client):
+    assert _get_cases(client, page=-1).status_code == 422
+
+
+def test_usuario_comun_no_ve_los_casos(client):
+    app.dependency_overrides[get_current_user] = authenticated_as(uuid.uuid4())
+
+    assert client.get("/admin/reports/cases", headers=AUTH_HEADER).status_code == 403
+
+
+def test_constraint_estado_y_fecha_no_divergen(db_session):
+    db_session.add(
+        Report(
+            reporter_id=uuid.uuid4(),
+            reported_id=uuid.uuid4(),
+            reason=ReportReason.SPAM,
+            status=ReportStatus.RESOLVED,
+            resolved_at=None,
+        )
+    )
+
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()

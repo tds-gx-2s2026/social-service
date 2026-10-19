@@ -1,7 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import and_, distinct, func, or_, text
 from sqlalchemy.orm import Session
@@ -11,8 +11,16 @@ from app.cursors import decode_cursor, encode_cursor
 from app.database import get_db
 from app.identity_moderation import mark_under_review
 from app.identity_profiles import assert_user_exists
-from app.models import Report
-from app.schemas import AdminReportItem, AdminReportListResponse, ReportCreate, ReportResponse
+from app.models import Report, ReportReason
+from app.schemas import (
+    AdminCaseReport,
+    AdminReportCase,
+    AdminReportCasePage,
+    AdminReportItem,
+    AdminReportListResponse,
+    ReportCreate,
+    ReportResponse,
+)
 
 router = APIRouter(prefix="/reports", tags=["reports"])
 admin_router = APIRouter(prefix="/admin/reports", tags=["admin"])
@@ -143,3 +151,60 @@ async def list_pending_reports(
         items=[AdminReportItem.model_validate(row) for row in page],
         nextCursor=next_cursor,
     )
+
+
+@admin_router.get("/cases", response_model=AdminReportCasePage)
+async def list_report_cases(
+    page: int = Query(0, ge=0),
+    _moderator: AuthenticatedContext = Depends(require_moderator),
+    db: Session = Depends(get_db),
+):
+    """Casos de denuncias (un usuario denunciado con sus pendientes), del mas grave al menos.
+
+    Severidad = denunciantes distintos con denuncias pendientes; desempata la
+    denuncia pendiente mas reciente y luego reported_id. Pagina por offset y no
+    por cursor (D8): la clave de orden es un agregado que cambia entre paginas,
+    asi que no hay un valor estable donde apoyar un cursor.
+    """
+    reporter_count = func.count(distinct(Report.reporter_id)).label("reporter_count")
+    last_reported_at = func.max(Report.created_at).label("last_reported_at")
+    groups = (
+        db.query(Report.reported_id, reporter_count, last_reported_at)
+        .filter(Report.resolved_at.is_(None))
+        .group_by(Report.reported_id)
+        .order_by(reporter_count.desc(), last_reported_at.desc(), Report.reported_id)
+        .offset(page * PAGE_SIZE)
+        .limit(PAGE_SIZE + 1)
+        .all()
+    )
+    has_next = len(groups) > PAGE_SIZE
+    groups = groups[:PAGE_SIZE]
+
+    reports_by_target: dict[UUID, list[Report]] = {group.reported_id: [] for group in groups}
+    if groups:
+        pending = (
+            db.query(Report)
+            .filter(Report.resolved_at.is_(None), Report.reported_id.in_(reports_by_target))
+            .order_by(Report.created_at.desc(), Report.id.desc())
+            .all()
+        )
+        for report in pending:
+            reports_by_target[report.reported_id].append(report)
+
+    items = []
+    for group in groups:
+        reports = reports_by_target[group.reported_id]
+        reasons: dict[ReportReason, int] = {}
+        for report in reports:
+            reasons[report.reason] = reasons.get(report.reason, 0) + 1
+        items.append(
+            AdminReportCase(
+                reportedId=group.reported_id,
+                reporterCount=group.reporter_count,
+                reportCount=len(reports),
+                reasons=reasons,
+                lastReportedAt=group.last_reported_at,
+                reports=[AdminCaseReport.model_validate(report) for report in reports],
+            )
+        )
+    return AdminReportCasePage(items=items, page=page, hasNext=has_next)

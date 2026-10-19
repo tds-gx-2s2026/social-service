@@ -9,6 +9,7 @@ a Identity -> unittest.mock.patch, y los handlers se llaman directo.
 import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -23,6 +24,7 @@ from app.routers.reports import (
     REVIEW_THRESHOLD,
     create_report,
     list_pending_reports,
+    list_report_cases,
     require_moderator,
 )
 from app.schemas import ReportCreate
@@ -263,3 +265,57 @@ def test_mark_under_review_falla_cerrado(client, api_key, status):
     with pytest.raises(HTTPException) as caught:
         _run_review(client, api_key)
     assert caught.value.status_code == status
+
+
+# --- list_report_cases -------------------------------------------------------
+
+
+def _group(reported: uuid.UUID, reporters: int, last: datetime) -> SimpleNamespace:
+    return SimpleNamespace(reported_id=reported, reporter_count=reporters, last_reported_at=last)
+
+
+def _cases_db(groups, reports) -> MagicMock:
+    db = MagicMock()
+    grouped = db.query.return_value.filter.return_value.group_by.return_value
+    grouped.order_by.return_value.offset.return_value.limit.return_value.all.return_value = groups
+    db.query.return_value.filter.return_value.order_by.return_value.all.return_value = reports
+    return db
+
+
+def test_casos_sin_mas_paginas_arma_conteos_y_motivos():
+    target = uuid.uuid4()
+    reports = _reports(3)
+    for report, reason in zip(
+        reports, (ReportReason.SPAM, ReportReason.SPAM, ReportReason.IMPERSONATION)
+    ):
+        report.reported_id, report.reason = target, reason
+    db = _cases_db([_group(target, 3, reports[0].created_at)], reports)
+
+    response = asyncio.run(list_report_cases(0, _context(uuid.uuid4(), "MODERATOR"), db))
+
+    assert (response.page, response.hasNext) == (0, False)
+    case = response.items[0]
+    assert (case.reporterCount, case.reportCount) == (3, 3)
+    assert case.reasons == {ReportReason.SPAM: 2, ReportReason.IMPERSONATION: 1}
+    assert [r.id for r in case.reports] == [r.id for r in reports]
+
+
+def test_casos_con_mas_paginas_recorta_y_marca_has_next():
+    now = datetime(2026, 10, 1, tzinfo=UTC)
+    groups = [_group(uuid.uuid4(), 1, now) for _ in range(PAGE_SIZE + 1)]
+    db = _cases_db(groups, [])
+
+    response = asyncio.run(list_report_cases(1, _context(uuid.uuid4(), "SUPERADMIN"), db))
+
+    assert len(response.items) == PAGE_SIZE
+    assert (response.page, response.hasNext) == (1, True)
+
+
+def test_casos_pagina_vacia_no_consulta_las_denuncias():
+    db = _cases_db([], [])
+
+    response = asyncio.run(list_report_cases(7, _context(uuid.uuid4(), "MODERATOR"), db))
+
+    assert response.items == []
+    assert (response.page, response.hasNext) == (7, False)
+    assert db.query.call_count == 1
