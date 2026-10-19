@@ -391,6 +391,101 @@ ruta es **sin barra final**. `GET /blocks/` responde `307` con `Location:
 /blocks`. Clientes que no reenvían el header `Authorization` al seguir un
 redirect terminarían en `401`: conviene pegarle directo a `/blocks`.
 
+## Denuncias de usuarios
+
+| Método | Ruta | Auth | Descripción |
+|---|---|---|---|
+| POST | `/reports/{userId}` | Bearer | Denuncia al usuario con un motivo. `400` si es uno mismo, `404` si el usuario no existe o ya está en revisión, `409` si el mismo usuario ya lo denunció en las últimas 24 horas, `422` si el motivo no es válido. |
+| GET | `/admin/reports?cursor=` | Bearer con rol `MODERATOR` o `SUPERADMIN` | Denuncias pendientes para el backoffice, de la más nueva a la más vieja, de a 20. `403` para otros roles. |
+| GET | `/admin/reports/cases?page=` | Bearer con rol `MODERATOR` o `SUPERADMIN` | Casos de denuncias (un usuario denunciado con sus denuncias pendientes), del más grave al menos, de a 20. `page` arranca en 0. `403` para otros roles, `422` si `page` es negativa. |
+| POST | `/admin/reports/{reportId}/dismiss` | Bearer con rol `MODERATOR` o `SUPERADMIN` | Descarta una denuncia infundada. `403` si la denuncia es contra el propio administrador o para otros roles, `404` si no existe, `409` si ya está cerrada, `503` si era la última pendiente del usuario e Identity no confirmó sacarle la revisión. |
+| POST | `/admin/reports/cases/{userId}/resolve` | Bearer con rol `MODERATOR` o `SUPERADMIN` | Resuelve el caso: cierra todas las denuncias pendientes del usuario y le saca la revisión. `403` si el caso es contra el propio administrador o para otros roles, `404` si no hay denuncias pendientes, `503` si Identity no confirma. |
+
+El body de `POST /reports/{userId}` es `{"reason": "<motivo>"}`, con uno de
+`SPAM`, `HARASSMENT`, `INAPPROPRIATE_CONTENT` o `IMPERSONATION`. Responde `201`:
+
+```json
+{"id": "...", "reportedId": "...", "reason": "SPAM", "createdAt": "2026-10-16T12:00:00Z"}
+```
+
+`GET /admin/reports` responde `{"items": [...], "nextCursor": "..." | null}`,
+donde cada item tiene `id`, `reporterId`, `reportedId`, `reason` y `createdAt`.
+Los ids no vienen hidratados: el perfil público de Identity omite las cuentas en
+revisión, así que el backoffice las busca con el lookup administrativo de
+Identity.
+
+### Pase a "En revisión"
+
+Cuando una cuenta acumula denuncias pendientes de **5 cuentas distintas**, Social
+llama a `POST /internal/users/{userId}/under-review` de identity-service con
+`X-Internal-Api-Key`. Identity pasa la cuenta a `UNDER_REVIEW` y revoca todas sus
+sesiones y refresh tokens. Como el Gateway consulta el estado de la sesión en
+cada request ([ADR 0003](https://github.com/tds-gx-2s2026/udesa-x/blob/main/docs/adr/0003-gateway-unica-entrada-y-sesion-en-cada-request.md)),
+el access token vigente deja de servir en el request siguiente. Login y refresh
+responden `403` con `code: ACCOUNT_UNDER_REVIEW` mientras dure la revisión.
+
+Si Identity no confirma el cambio, la denuncia que cumplía el umbral no se guarda
+y el endpoint responde `503`. Las denuncias contra un mismo usuario se serializan
+con un advisory lock, para que dos denuncias simultáneas no cuenten cuatro cada
+una y nadie dispare la revisión.
+
+Una denuncia nace `PENDING` y queda así hasta que un administrador la cierra
+como `DISMISSED` o `RESOLVED`. Solo las pendientes cuentan para el umbral.
+
+### Casos, descartar y resolver
+
+`GET /admin/reports/cases` agrupa las denuncias pendientes por usuario
+denunciado. La severidad es la cantidad de denunciantes distintos con denuncias
+pendientes; desempata la denuncia pendiente más reciente y luego `reportedId`.
+Pagina por offset porque la clave de orden es un agregado que cambia entre
+páginas:
+
+```json
+{
+  "items": [
+    {
+      "reportedId": "...",
+      "reporterCount": 6,
+      "reportCount": 7,
+      "reasons": {"SPAM": 3, "HARASSMENT": 4},
+      "lastReportedAt": "2026-10-16T12:00:00Z",
+      "reports": [{"id": "...", "reporterId": "...", "reason": "SPAM", "createdAt": "..."}]
+    }
+  ],
+  "page": 0,
+  "hasNext": true
+}
+```
+
+**Descartar** cierra una sola denuncia infundada: pasa a `DISMISSED`, sale del
+caso y baja su severidad. No reevalúa el umbral: si la cuenta ya estaba en
+revisión y le quedan pendientes, sigue así hasta que se resuelva el caso. Si era
+la última pendiente del usuario, el caso desaparecería de la lista sin que nadie
+pudiera resolverlo, así que Social llama a `review-cleared` (igual que Resolver)
+antes de confirmar el descarte. Responde
+`{"id", "status": "DISMISSED", "resolvedAt", "resolvedBy"}`.
+
+Descartar la última pendiente falla cerrado como Resolver: si Identity no
+confirma, la denuncia sigue pendiente y el endpoint responde `503`. Toma el
+mismo advisory lock que Resolver, antes de la fila de la denuncia, así los dos
+cierres nunca se esperan en cruz.
+
+**Resolver** cierra el caso entero: todas las denuncias pendientes del usuario
+pasan a `RESOLVED` y Social llama a `POST /internal/users/{userId}/review-cleared`
+de identity-service con `X-Internal-Api-Key`. Si la cuenta estaba `UNDER_REVIEW`
+vuelve a `ACTIVE` (las sesiones revocadas no reviven); en cualquier otro estado,
+por ejemplo `SUSPENDED`, es un no-op. Responde `{"reportedId", "resolvedCount"}`.
+Toma el mismo advisory lock que la denuncia, así una denuncia que llega en
+paralelo queda o dentro del caso cerrado o como caso nuevo.
+
+Resolver falla cerrado: si Identity no responde `204` ni `404`, no se cierra
+ninguna denuncia y el endpoint responde `503`. Un `404` de Identity (no existe
+la cuenta) se trata como "nada que reactivar" y el caso se cierra igual, para
+que ningún caso quede trabado.
+
+En ambos cierres se completan `resolved_at` y `resolved_by` (el administrador).
+Nadie puede descartar ni resolver denuncias contra sí mismo.
+
 ## Solicitudes de seguimiento
 
 Seguir a una cuenta privada deja la relación `PENDING`. Estas rutas son la vista
