@@ -10,8 +10,10 @@ por la primera.
 
 from uuid import UUID
 
-from sqlalchemy import text
+from sqlalchemy import and_, or_, text
 from sqlalchemy.orm import Session
+
+from app.models import Block
 
 _LOCK_PAIR = text("SELECT pg_advisory_xact_lock(hashtextextended(:pair, 0))")
 
@@ -26,3 +28,18 @@ def lock_user_pair(db: Session, first: UUID | str, second: UUID | str) -> None:
     """
     low, high = sorted((str(first), str(second)))
     db.execute(_LOCK_PAIR, {"pair": f"{low}:{high}"})
+
+
+def pair_is_blocked(db: Session, first: UUID | str, second: UUID | str) -> bool:
+    """Hay bloqueo entre los dos, en cualquiera de las dos direcciones."""
+    return (
+        db.query(Block.id)
+        .filter(
+            or_(
+                and_(Block.blocker_id == first, Block.blocked_id == second),
+                and_(Block.blocker_id == second, Block.blocked_id == first),
+            )
+        )
+        .first()
+        is not None
+    )

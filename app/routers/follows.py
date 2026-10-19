@@ -2,35 +2,21 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import and_, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth import AuthenticatedContext, get_current_user, get_user_privacy
 from app.database import get_db
 from app.follow_counts import follow_pair_counts
-from app.models import Block, Follow, FollowRequestLog, FollowStatus
+from app.models import Follow, FollowRequestLog, FollowStatus
 from app.pair_locks import lock_user_pair
+from app.pair_locks import pair_is_blocked as _pair_is_blocked
 from app.schemas import FollowResponse, UnfollowResponse
 
 router = APIRouter(prefix="/follows", tags=["follows"])
 
 RATE_LIMIT_MAX_REQUESTS = 50
 RATE_LIMIT_WINDOW = timedelta(hours=1)
-
-
-def _pair_is_blocked(db: Session, follower_id: str, user_id: str) -> bool:
-    return (
-        db.query(Block.id)
-        .filter(
-            or_(
-                and_(Block.blocker_id == follower_id, Block.blocked_id == user_id),
-                and_(Block.blocker_id == user_id, Block.blocked_id == follower_id),
-            )
-        )
-        .first()
-        is not None
-    )
 
 
 @router.post("/{user_id}", response_model=FollowResponse, status_code=201)

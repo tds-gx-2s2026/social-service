@@ -1,4 +1,3 @@
-from datetime import datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -7,8 +6,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth import AuthenticatedContext, get_current_user
-from app.cursors import decode_cursor, encode_cursor
+from app.cursors import decode_cursor
 from app.database import get_db
+from app.hydrated_pages import PAGE_SIZE as PAGE_SIZE
+from app.hydrated_pages import fill_hydrated_page
 from app.identity_profiles import assert_user_exists, get_profiles_batch
 from app.models import Block, Follow
 from app.pair_locks import lock_user_pair
@@ -17,13 +18,12 @@ from app.schemas import BlockListItem, BlockListResponse, BlockResponse, Unblock
 router = APIRouter(prefix="/blocks", tags=["blocks"])
 
 
-PAGE_SIZE = 20
 # Tope de vueltas al rellenar la pagina: si Identity omite muchisimos perfiles
 # preferimos una pagina corta antes que barrer la tabla entera en un request.
 MAX_FILL_ROUNDS = 5
 
 
-def _page_query(db: Session, blocker_id: UUID, cursor_value: tuple[datetime, UUID] | None):
+def _page_query(db: Session, blocker_id: UUID, cursor_value, limit: int):
     query = db.query(Block).filter(Block.blocker_id == blocker_id)
     if cursor_value is not None:
         cursor_time, cursor_id = cursor_value
@@ -33,7 +33,7 @@ def _page_query(db: Session, blocker_id: UUID, cursor_value: tuple[datetime, UUI
                 and_(Block.created_at == cursor_time, Block.id < cursor_id),
             )
         )
-    return query.order_by(Block.created_at.desc(), Block.id.desc()).limit(PAGE_SIZE + 1)
+    return query.order_by(Block.created_at.desc(), Block.id.desc()).limit(limit)
 
 
 @router.post("/{user_id}", response_model=BlockResponse, status_code=201)
@@ -136,54 +136,25 @@ async def list_blocks(
     paginas cortas teniendo filas visibles de sobra.
     """
     blocker_id = UUID(current_user.sub)
-    cursor_value = decode_cursor(cursor)
-
-    items: list[BlockListItem] = []
-    consumed_last: Block | None = None
-    exhausted = False
-
-    for _ in range(MAX_FILL_ROUNDS):
-        rows = _page_query(db, blocker_id, cursor_value).all()
-        if not rows:
-            exhausted = True
-            break
-
-        has_more = len(rows) > PAGE_SIZE
-        batch = rows[:PAGE_SIZE]
-        profiles = await get_profiles_batch([str(row.blocked_id) for row in batch])
-
-        page_filled = False
-        for position, row in enumerate(batch):
-            consumed_last = row
-            profile = profiles.get(str(row.blocked_id))
-            if profile is not None:
-                items.append(
-                    BlockListItem(
-                        id=row.blocked_id,
-                        username=profile["username"],
-                        displayName=profile["displayName"],
-                        avatarUrl=profile.get("avatarUrl"),
-                        blockedAt=row.created_at,
-                    )
-                )
-            if len(items) == PAGE_SIZE:
-                # La pagina se llena sin filas visibles detras solo si ademas
-                # este era el ultimo row del batch y la query no vio mas: si no,
-                # un nextCursor nulo se comeria las filas que quedaron sin mirar.
-                page_filled = True
-                exhausted = not has_more and position == len(batch) - 1
-                break
-
-        if page_filled:
-            break
-        if not has_more:
-            exhausted = True
-            break
-        cursor_value = (consumed_last.created_at, consumed_last.id)
-
-    next_cursor = (
-        None
-        if exhausted or consumed_last is None
-        else encode_cursor(consumed_last.created_at, consumed_last.id)
+    entries, next_cursor = await fill_hydrated_page(
+        fetch_rows=lambda after, limit: _page_query(db, blocker_id, after, limit).all(),
+        profile_id=lambda row: row.blocked_id,
+        keyset=lambda row: (row.created_at, row.id),
+        # Se resuelve en cada llamada: los tests parchean el nombre de este modulo.
+        fetch_profiles=get_profiles_batch,
+        after=decode_cursor(cursor),
+        max_passes=MAX_FILL_ROUNDS,
     )
-    return BlockListResponse(items=items, nextCursor=next_cursor)
+    return BlockListResponse(
+        items=[
+            BlockListItem(
+                id=row.blocked_id,
+                username=profile["username"],
+                displayName=profile["displayName"],
+                avatarUrl=profile.get("avatarUrl"),
+                blockedAt=row.created_at,
+            )
+            for row, profile in entries
+        ],
+        nextCursor=next_cursor,
+    )

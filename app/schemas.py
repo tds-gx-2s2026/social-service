@@ -134,3 +134,25 @@ class ReportClosedResponse(BaseModel):
 class CaseResolvedResponse(BaseModel):
     reportedId: UUID
     resolvedCount: int
+
+
+class FollowRequestItem(BaseModel):
+    id: UUID
+    username: str
+    displayName: str
+    avatarUrl: str | None
+    requestedAt: datetime
+
+
+class FollowRequestListResponse(BaseModel):
+    items: list[FollowRequestItem]
+    nextCursor: str | None
+
+
+class FollowRequestApproveResponse(BaseModel):
+    status: Literal["ACCEPTED"] = "ACCEPTED"
+    followersCount: int
+
+
+class FollowRequestRejectResponse(BaseModel):
+    rejected: bool = True
