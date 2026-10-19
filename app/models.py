@@ -70,3 +70,62 @@ class FollowRequestLog(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
+
+
+class ReportReason(str, enum.Enum):
+    SPAM = "SPAM"
+    HARASSMENT = "HARASSMENT"
+    INAPPROPRIATE_CONTENT = "INAPPROPRIATE_CONTENT"
+    IMPERSONATION = "IMPERSONATION"
+
+
+class ReportStatus(str, enum.Enum):
+    PENDING = "PENDING"
+    DISMISSED = "DISMISSED"
+    RESOLVED = "RESOLVED"
+
+
+class Report(Base):
+    """Denuncia de un usuario a otro (#133).
+
+    No hay unicidad del par: se puede volver a denunciar pasadas 24 horas, y
+    esa ventana la controla el router bajo un advisory lock. Una denuncia nace
+    PENDING y un administrador la cierra como DISMISSED (infundada) o RESOLVED
+    (#163); resolved_at y resolved_by se completan en ambos cierres y la base
+    impide que estado y fecha diverjan. Solo las pendientes cuentan para el
+    umbral de "En revision".
+    """
+
+    __tablename__ = "reports"
+    __table_args__ = (
+        CheckConstraint("reporter_id <> reported_id", name="ck_no_self_report"),
+        CheckConstraint(
+            "(status = 'PENDING') = (resolved_at IS NULL)", name="ck_report_status_resolved"
+        ),
+        Index("ix_reports_pair_created", "reporter_id", "reported_id", "created_at"),
+        Index(
+            "ix_reports_pending_reported",
+            "reported_id",
+            "reporter_id",
+            postgresql_where=text("resolved_at IS NULL"),
+        ),
+        Index(
+            "ix_reports_pending_created",
+            text("created_at DESC"),
+            text("id DESC"),
+            postgresql_where=text("resolved_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    reporter_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    reported_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    reason: Mapped[ReportReason] = mapped_column(Enum(ReportReason))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[ReportStatus] = mapped_column(
+        Enum(ReportStatus), default=ReportStatus.PENDING, server_default=ReportStatus.PENDING.value
+    )
+    resolved_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
