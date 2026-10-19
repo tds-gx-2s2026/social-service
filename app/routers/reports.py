@@ -2,6 +2,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import and_, distinct, func, or_, text
 from sqlalchemy.orm import Session
 
@@ -35,6 +36,11 @@ def _lock_reported_user(db: Session, reported_id: UUID) -> None:
     llegan juntos a la cuarta y quinta denuncia (los dos contarian cuatro y
     nadie dispararia la revision). El prefijo separa este lock del de pares de
     app/pair_locks.py.
+
+    A diferencia del lock de pares, este se sostiene durante un await (la
+    llamada a Identity), asi que hay que esperarlo con run_in_threadpool: si
+    la espera bloqueara el event loop, el request que tiene el lock no podria
+    terminar su await para soltarlo y el servicio entero quedaria colgado.
     """
     db.execute(_LOCK_TARGET, {"key": f"report-target:{reported_id}"})
 
@@ -58,7 +64,7 @@ async def create_report(
 
     await assert_user_exists(str(user_id))
 
-    _lock_reported_user(db, user_id)
+    await run_in_threadpool(_lock_reported_user, db, user_id)
 
     since = datetime.now(UTC) - DUPLICATE_WINDOW
     duplicate = (

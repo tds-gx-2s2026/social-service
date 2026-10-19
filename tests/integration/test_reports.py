@@ -212,6 +212,66 @@ def test_dos_denunciantes_simultaneos_en_el_umbral_disparan_la_revision(session_
     assert review.await_count >= 1
 
 
+def test_esperar_el_lock_no_frena_el_event_loop(session_factory):
+    """Una denuncia espera el lock mientras la que lo tiene esta llamando a Identity.
+
+    Las dos corren en el mismo event loop, como dos requests en un worker de
+    uvicorn. Si la espera del lock bloqueara el loop, la que lo tiene nunca
+    podria terminar su await y soltarlo. El lock_timeout hace que ese caso
+    falle a los 3 s en vez de colgar el test.
+    """
+    import asyncio
+
+    from sqlalchemy import text
+
+    from app.routers.reports import create_report
+    from app.schemas import ReportCreate
+
+    target = uuid.uuid4()
+    setup = session_factory()
+    setup.add_all(
+        [
+            Report(reporter_id=uuid.uuid4(), reported_id=target, reason=ReportReason.SPAM)
+            for _ in range(REVIEW_THRESHOLD - 1)
+        ]
+    )
+    setup.commit()
+    setup.close()
+
+    def context():
+        return AuthenticatedContext(sub=str(uuid.uuid4()), role="USER", sid="s")
+
+    async def scenario():
+        holder_db, waiter_db = session_factory(), session_factory()
+        waiter_db.execute(text("SET lock_timeout = '3s'"))
+        holding = asyncio.Event()
+
+        async def slow_review(_user_id):
+            holding.set()
+            await asyncio.sleep(0.5)
+
+        try:
+            with (
+                patch("app.routers.reports.assert_user_exists", new=AsyncMock()),
+                patch("app.routers.reports.mark_under_review", new=slow_review),
+            ):
+                body = ReportCreate(reason=ReportReason.SPAM)
+                holder = asyncio.create_task(create_report(target, body, context(), holder_db))
+                await holding.wait()
+                waiter = asyncio.create_task(create_report(target, body, context(), waiter_db))
+                return await asyncio.gather(holder, waiter, return_exceptions=True)
+        finally:
+            holder_db.close()
+            waiter_db.close()
+
+    results = asyncio.run(scenario())
+
+    assert [r for r in results if isinstance(r, BaseException)] == []
+    check = session_factory()
+    assert check.query(Report).filter(Report.reported_id == target).count() == REVIEW_THRESHOLD + 1
+    check.close()
+
+
 def test_la_base_rechaza_la_autodenuncia(db_session):
     user = uuid.uuid4()
     db_session.add(Report(reporter_id=user, reported_id=user, reason=ReportReason.SPAM))
