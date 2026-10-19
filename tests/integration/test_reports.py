@@ -513,3 +513,225 @@ def test_constraint_estado_y_fecha_no_divergen(db_session):
     with pytest.raises(IntegrityError):
         db_session.commit()
     db_session.rollback()
+
+
+# --- POST /admin/reports/{id}/dismiss y /cases/{id}/resolve (#163) ----------
+
+
+def _dismiss(client, report_id, moderator=None):
+    app.dependency_overrides[get_current_user] = authenticated_as(
+        moderator or uuid.uuid4(), "MODERATOR"
+    )
+    with patch("app.routers.reports.clear_review", new=AsyncMock()) as clear:
+        response = client.post(f"/admin/reports/{report_id}/dismiss", headers=AUTH_HEADER)
+    return response, clear
+
+
+def _resolve(client, user_id, moderator=None, clear=None):
+    app.dependency_overrides[get_current_user] = authenticated_as(
+        moderator or uuid.uuid4(), "SUPERADMIN"
+    )
+    clear = clear or AsyncMock()
+    with patch("app.routers.reports.clear_review", new=clear):
+        response = client.post(f"/admin/reports/cases/{user_id}/resolve", headers=AUTH_HEADER)
+    return response, clear
+
+
+def _statuses(db_session, reported):
+    db_session.expire_all()
+    rows = db_session.query(Report).filter(Report.reported_id == reported).all()
+    return sorted(row.status for row in rows)
+
+
+def test_descartar_cierra_una_denuncia_y_baja_la_severidad(client, db_session):
+    target, moderator = uuid.uuid4(), uuid.uuid4()
+    _seed_case(db_session, target, [uuid.uuid4(), uuid.uuid4()])
+    report = db_session.query(Report).filter(Report.reported_id == target).first()
+
+    response, clear = _dismiss(client, report.id, moderator)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["id"], body["status"], body["resolvedBy"]) == (
+        str(report.id),
+        "DISMISSED",
+        str(moderator),
+    )
+    assert body["resolvedAt"] is not None
+    db_session.expire_all()
+    stored = db_session.get(Report, report.id)
+    assert stored.status == ReportStatus.DISMISSED
+    assert stored.resolved_at is not None
+    assert stored.resolved_by == moderator
+    assert _get_cases(client).json()["items"][0]["reporterCount"] == 1
+    clear.assert_not_awaited()
+
+
+def test_descartar_denuncia_inexistente_devuelve_404(client):
+    response, _ = _dismiss(client, uuid.uuid4())
+
+    assert response.status_code == 404
+
+
+def test_descartar_denuncia_ya_cerrada_devuelve_409(client, db_session):
+    target = uuid.uuid4()
+    _seed_case(
+        db_session,
+        target,
+        [uuid.uuid4()],
+        status=ReportStatus.RESOLVED,
+        resolved_at=datetime.now(UTC),
+    )
+    report = db_session.query(Report).one()
+
+    response, _ = _dismiss(client, report.id)
+
+    assert response.status_code == 409
+    assert _statuses(db_session, target) == [ReportStatus.RESOLVED]
+
+
+def test_descartar_denuncia_contra_uno_mismo_devuelve_403(client, db_session):
+    moderator = uuid.uuid4()
+    _seed_case(db_session, moderator, [uuid.uuid4()])
+    report = db_session.query(Report).one()
+
+    response, _ = _dismiss(client, report.id, moderator)
+
+    assert response.status_code == 403
+    assert _statuses(db_session, moderator) == [ReportStatus.PENDING]
+
+
+def test_resolver_cierra_todas_las_pendientes_y_saca_la_revision(client, db_session):
+    target, moderator = uuid.uuid4(), uuid.uuid4()
+    _seed_case(db_session, target, [uuid.uuid4() for _ in range(3)])
+
+    response, clear = _resolve(client, target, moderator)
+
+    assert response.status_code == 200
+    assert response.json() == {"reportedId": str(target), "resolvedCount": 3}
+    clear.assert_awaited_once_with(str(target))
+    db_session.expire_all()
+    rows = db_session.query(Report).filter(Report.reported_id == target).all()
+    assert all(row.status == ReportStatus.RESOLVED for row in rows)
+    assert all(row.resolved_at is not None and row.resolved_by == moderator for row in rows)
+    assert _get_cases(client).json()["items"] == []
+
+
+def test_resolver_no_toca_denuncias_ya_descartadas(client, db_session):
+    target = uuid.uuid4()
+    _seed_case(db_session, target, [uuid.uuid4()])
+    _seed_case(
+        db_session,
+        target,
+        [uuid.uuid4()],
+        status=ReportStatus.DISMISSED,
+        resolved_at=datetime.now(UTC),
+    )
+
+    response, _ = _resolve(client, target)
+
+    assert response.json()["resolvedCount"] == 1
+    assert _statuses(db_session, target) == [ReportStatus.DISMISSED, ReportStatus.RESOLVED]
+
+
+def test_resolver_sin_pendientes_devuelve_404(client, db_session):
+    target = uuid.uuid4()
+    _seed_case(
+        db_session,
+        target,
+        [uuid.uuid4()],
+        status=ReportStatus.DISMISSED,
+        resolved_at=datetime.now(UTC),
+    )
+
+    response, clear = _resolve(client, target)
+
+    assert response.status_code == 404
+    clear.assert_not_awaited()
+
+
+def test_resolver_si_identity_falla_no_cierra_nada(client, db_session):
+    from fastapi import HTTPException
+
+    target = uuid.uuid4()
+    _seed_case(db_session, target, [uuid.uuid4() for _ in range(2)])
+    failing = AsyncMock(side_effect=HTTPException(status_code=503, detail="down"))
+
+    response, _ = _resolve(client, target, clear=failing)
+
+    assert response.status_code == 503
+    assert _statuses(db_session, target) == [ReportStatus.PENDING, ReportStatus.PENDING]
+
+
+def test_resolver_caso_propio_devuelve_403(client, db_session):
+    moderator = uuid.uuid4()
+    _seed_case(db_session, moderator, [uuid.uuid4()])
+
+    response, clear = _resolve(client, moderator, moderator)
+
+    assert response.status_code == 403
+    clear.assert_not_awaited()
+    assert _statuses(db_session, moderator) == [ReportStatus.PENDING]
+
+
+@pytest.mark.parametrize(
+    "path", ["/admin/reports/{id}/dismiss", "/admin/reports/cases/{id}/resolve"]
+)
+def test_usuario_comun_no_puede_cerrar_denuncias(client, path):
+    app.dependency_overrides[get_current_user] = authenticated_as(uuid.uuid4())
+
+    response = client.post(path.format(id=uuid.uuid4()), headers=AUTH_HEADER)
+
+    assert response.status_code == 403
+
+
+def test_descartar_mientras_se_resuelve_no_frena_el_event_loop(session_factory):
+    """Un descarte espera la fila mientras el resolve que la tiene llama a Identity.
+
+    Igual que test_esperar_el_lock_no_frena_el_event_loop: si la espera del
+    descarte bloqueara el loop, el resolve nunca terminaria su await. Cuando el
+    resolve confirma, la denuncia ya esta cerrada y el descarte responde 409.
+    """
+    import asyncio
+
+    from fastapi import HTTPException
+    from sqlalchemy import text
+
+    from app.routers.reports import dismiss_report, resolve_case
+
+    target = uuid.uuid4()
+    setup = session_factory()
+    report = Report(reporter_id=uuid.uuid4(), reported_id=target, reason=ReportReason.SPAM)
+    setup.add(report)
+    setup.commit()
+    report_id = report.id
+    setup.close()
+
+    def moderator():
+        return AuthenticatedContext(sub=str(uuid.uuid4()), role="MODERATOR", sid="s")
+
+    async def scenario():
+        resolver_db, dismisser_db = session_factory(), session_factory()
+        dismisser_db.execute(text("SET lock_timeout = '3s'"))
+        holding = asyncio.Event()
+
+        async def slow_clear(_user_id):
+            holding.set()
+            await asyncio.sleep(0.5)
+
+        try:
+            with patch("app.routers.reports.clear_review", new=slow_clear):
+                resolver = asyncio.create_task(resolve_case(target, moderator(), resolver_db))
+                await holding.wait()
+                dismisser = asyncio.create_task(
+                    dismiss_report(report_id, moderator(), dismisser_db)
+                )
+                return await asyncio.gather(resolver, dismisser, return_exceptions=True)
+        finally:
+            resolver_db.close()
+            dismisser_db.close()
+
+    resolved, dismissed = asyncio.run(scenario())
+
+    assert resolved.resolvedCount == 1
+    assert isinstance(dismissed, HTTPException) and dismissed.status_code == 409

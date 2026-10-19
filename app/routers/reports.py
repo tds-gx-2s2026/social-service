@@ -9,15 +9,17 @@ from sqlalchemy.orm import Session
 from app.auth import AuthenticatedContext, get_current_user
 from app.cursors import decode_cursor, encode_cursor
 from app.database import get_db
-from app.identity_moderation import mark_under_review
+from app.identity_moderation import clear_review, mark_under_review
 from app.identity_profiles import assert_user_exists
-from app.models import Report, ReportReason
+from app.models import Report, ReportReason, ReportStatus
 from app.schemas import (
     AdminCaseReport,
     AdminReportCase,
     AdminReportCasePage,
     AdminReportItem,
     AdminReportListResponse,
+    CaseResolvedResponse,
+    ReportClosedResponse,
     ReportCreate,
     ReportResponse,
 )
@@ -208,3 +210,89 @@ async def list_report_cases(
             )
         )
     return AdminReportCasePage(items=items, page=page, hasNext=has_next)
+
+
+def _lock_report(db: Session, report_id: UUID) -> Report | None:
+    """Lee la denuncia con FOR UPDATE para que dos cierres no se pisen.
+
+    Se espera con run_in_threadpool por lo mismo que _lock_reported_user:
+    resolve_case sostiene las filas del caso durante la llamada a Identity, y
+    un descarte que esperara bloqueando el event loop no lo dejaria terminar.
+    """
+    return db.query(Report).filter(Report.id == report_id).with_for_update().first()
+
+
+@admin_router.post("/{report_id}/dismiss", response_model=ReportClosedResponse)
+async def dismiss_report(
+    report_id: UUID,
+    moderator: AuthenticatedContext = Depends(require_moderator),
+    db: Session = Depends(get_db),
+):
+    """Descarta una denuncia infundada (D3): sale del caso y baja la severidad.
+
+    No cambia el estado de la cuenta ni reevalua el umbral: si ya estaba en
+    revision, sigue asi hasta que se resuelva el caso.
+    """
+    report = await run_in_threadpool(_lock_report, db, report_id)
+    if report is None:
+        raise HTTPException(status_code=404, detail="Report not found")
+    # D10: nadie cierra denuncias contra si mismo.
+    if report.reported_id == UUID(moderator.sub):
+        raise HTTPException(status_code=403, detail="Cannot close reports against yourself")
+    if report.status != ReportStatus.PENDING:
+        raise HTTPException(status_code=409, detail="Report already closed")
+
+    report.status = ReportStatus.DISMISSED
+    report.resolved_at = datetime.now(UTC)
+    report.resolved_by = UUID(moderator.sub)
+    db.commit()
+    db.refresh(report)
+    return report
+
+
+@admin_router.post("/cases/{user_id}/resolve", response_model=CaseResolvedResponse)
+async def resolve_case(
+    user_id: UUID,
+    moderator: AuthenticatedContext = Depends(require_moderator),
+    db: Session = Depends(get_db),
+):
+    """Resuelve el caso de user_id (D4): cierra sus pendientes y le saca la revision.
+
+    Toma el mismo lock que create_report, asi una denuncia que llega en
+    paralelo queda o dentro del caso cerrado o como caso nuevo, nunca a medias.
+
+    Falla cerrada (D6): si Identity no confirma, se revierte el cierre y
+    responde 503. Lo contrario dejaria el caso resuelto con la cuenta todavia
+    expulsada, y nada volveria a sacarla de la revision.
+    """
+    moderator_id = UUID(moderator.sub)
+    # D10: nadie resuelve su propio caso.
+    if user_id == moderator_id:
+        raise HTTPException(status_code=403, detail="Cannot close reports against yourself")
+
+    await run_in_threadpool(_lock_reported_user, db, user_id)
+
+    resolved_count = (
+        db.query(Report)
+        .filter(Report.reported_id == user_id, Report.status == ReportStatus.PENDING)
+        .update(
+            {
+                Report.status: ReportStatus.RESOLVED,
+                Report.resolved_at: datetime.now(UTC),
+                Report.resolved_by: moderator_id,
+            },
+            synchronize_session=False,
+        )
+    )
+    if resolved_count == 0:
+        db.rollback()
+        raise HTTPException(status_code=404, detail="No pending reports for this user")
+
+    try:
+        await clear_review(str(user_id))
+    except HTTPException:
+        db.rollback()
+        raise
+
+    db.commit()
+    return CaseResolvedResponse(reportedId=user_id, resolvedCount=resolved_count)
