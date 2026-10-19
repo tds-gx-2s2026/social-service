@@ -518,11 +518,12 @@ def test_constraint_estado_y_fecha_no_divergen(db_session):
 # --- POST /admin/reports/{id}/dismiss y /cases/{id}/resolve (#163) ----------
 
 
-def _dismiss(client, report_id, moderator=None):
+def _dismiss(client, report_id, moderator=None, clear=None):
     app.dependency_overrides[get_current_user] = authenticated_as(
         moderator or uuid.uuid4(), "MODERATOR"
     )
-    with patch("app.routers.reports.clear_review", new=AsyncMock()) as clear:
+    clear = clear or AsyncMock()
+    with patch("app.routers.reports.clear_review", new=clear):
         response = client.post(f"/admin/reports/{report_id}/dismiss", headers=AUTH_HEADER)
     return response, clear
 
@@ -599,6 +600,63 @@ def test_descartar_denuncia_contra_uno_mismo_devuelve_403(client, db_session):
 
     assert response.status_code == 403
     assert _statuses(db_session, moderator) == [ReportStatus.PENDING]
+
+
+def test_descartar_la_ultima_pendiente_saca_la_revision(client, db_session):
+    target = uuid.uuid4()
+    _seed_case(db_session, target, [uuid.uuid4()])
+    # Las pendientes de otro usuario no cuentan.
+    _seed_case(db_session, uuid.uuid4(), [uuid.uuid4()])
+    report = db_session.query(Report).filter(Report.reported_id == target).one()
+
+    response, clear = _dismiss(client, report.id)
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "DISMISSED"
+    clear.assert_awaited_once_with(str(target))
+    assert _statuses(db_session, target) == [ReportStatus.DISMISSED]
+
+
+def test_descartar_con_otras_pendientes_no_llama_a_identity(client, db_session):
+    target = uuid.uuid4()
+    _seed_case(db_session, target, [uuid.uuid4(), uuid.uuid4()])
+    _seed_case(
+        db_session,
+        target,
+        [uuid.uuid4()],
+        status=ReportStatus.DISMISSED,
+        resolved_at=datetime.now(UTC),
+    )
+    report = (
+        db_session.query(Report)
+        .filter(Report.reported_id == target, Report.status == ReportStatus.PENDING)
+        .first()
+    )
+
+    response, clear = _dismiss(client, report.id)
+
+    assert response.status_code == 200
+    clear.assert_not_awaited()
+    assert _statuses(db_session, target) == [
+        ReportStatus.DISMISSED,
+        ReportStatus.DISMISSED,
+        ReportStatus.PENDING,
+    ]
+
+
+def test_descartar_la_ultima_si_identity_falla_no_descarta(client, db_session):
+    from fastapi import HTTPException
+
+    target = uuid.uuid4()
+    _seed_case(db_session, target, [uuid.uuid4()])
+    report = db_session.query(Report).one()
+    failing = AsyncMock(side_effect=HTTPException(status_code=503, detail="down"))
+
+    response, _ = _dismiss(client, report.id, clear=failing)
+
+    assert response.status_code == 503
+    assert _statuses(db_session, target) == [ReportStatus.PENDING]
+    assert _get_cases(client).json()["items"][0]["reportedId"] == str(target)
 
 
 def test_resolver_cierra_todas_las_pendientes_y_saca_la_revision(client, db_session):
@@ -686,7 +744,7 @@ def test_usuario_comun_no_puede_cerrar_denuncias(client, path):
 
 
 def test_descartar_mientras_se_resuelve_no_frena_el_event_loop(session_factory):
-    """Un descarte espera la fila mientras el resolve que la tiene llama a Identity.
+    """Un descarte espera el lock del usuario mientras el resolve que lo tiene llama a Identity.
 
     Igual que test_esperar_el_lock_no_frena_el_event_loop: si la espera del
     descarte bloqueara el loop, el resolve nunca terminaria su await. Cuando el
@@ -738,20 +796,19 @@ def test_descartar_mientras_se_resuelve_no_frena_el_event_loop(session_factory):
 
 
 def test_resolver_mientras_se_descarta_no_frena_el_event_loop(session_factory):
-    """El orden inverso: el descarte ya tiene la fila y todavia no hizo commit.
+    """El orden inverso: un descarte de la ultima pendiente tiene el lock y llama a Identity.
 
-    _lock_report devuelve la fila bloqueada desde el threadpool, asi que el
-    descarte la sostiene hasta que su corrutina vuelve a correr en el loop.
-    Si el UPDATE del resolve esperara esa fila bloqueando el loop, el descarte
-    nunca llegaria a su commit. El lock_timeout hace que ese caso falle a los
-    3 s en vez de colgar el test.
+    dismiss_report toma el mismo lock que resolve_case antes de la fila y lo
+    sostiene durante clear_review. Si el resolve esperara ese lock bloqueando
+    el loop, el descarte nunca terminaria su await. El lock_timeout hace que
+    ese caso falle a los 3 s en vez de colgar el test.
     """
     import asyncio
 
     from fastapi import HTTPException
     from sqlalchemy import text
 
-    from app.routers.reports import resolve_case
+    from app.routers.reports import dismiss_report, resolve_case
 
     target = uuid.uuid4()
     setup = session_factory()
@@ -761,33 +818,37 @@ def test_resolver_mientras_se_descarta_no_frena_el_event_loop(session_factory):
     report_id = report.id
     setup.close()
 
-    moderator = AuthenticatedContext(sub=str(uuid.uuid4()), role="MODERATOR", sid="s")
+    def moderator():
+        return AuthenticatedContext(sub=str(uuid.uuid4()), role="MODERATOR", sid="s")
 
     async def scenario():
         dismisser_db, resolver_db = session_factory(), session_factory()
         resolver_db.execute(text("SET lock_timeout = '3s'"))
-        # Como dismiss_report despues de _lock_report: fila tomada, commit pendiente.
-        held = dismisser_db.query(Report).filter(Report.id == report_id).with_for_update().one()
+        holding = asyncio.Event()
+        cleared = []
 
-        async def finish_dismiss():
+        async def slow_clear(user_id):
+            cleared.append(user_id)
+            holding.set()
             await asyncio.sleep(0.5)
-            held.status = ReportStatus.DISMISSED
-            held.resolved_at = datetime.now(UTC)
-            dismisser_db.commit()
 
         try:
-            with patch("app.routers.reports.clear_review", new=AsyncMock()) as clear:
-                dismisser = asyncio.create_task(finish_dismiss())
-                resolver = asyncio.create_task(resolve_case(target, moderator, resolver_db))
+            with patch("app.routers.reports.clear_review", new=slow_clear):
+                dismisser = asyncio.create_task(
+                    dismiss_report(report_id, moderator(), dismisser_db)
+                )
+                await asyncio.wait_for(holding.wait(), timeout=3)
+                resolver = asyncio.create_task(resolve_case(target, moderator(), resolver_db))
                 results = await asyncio.gather(dismisser, resolver, return_exceptions=True)
-                return results, clear
+                return results, cleared
         finally:
             dismisser_db.close()
             resolver_db.close()
 
-    (dismissed, resolved), clear = asyncio.run(scenario())
+    (dismissed, resolved), cleared = asyncio.run(scenario())
 
-    assert dismissed is None
-    # La unica pendiente quedo descartada: el resolve ya no encuentra nada.
+    assert dismissed.status == ReportStatus.DISMISSED
+    # La unica pendiente quedo descartada: el resolve ya no encuentra nada, y
+    # la revision la saco el descarte.
     assert isinstance(resolved, HTTPException) and resolved.status_code == 404
-    clear.assert_not_awaited()
+    assert cleared == [str(target)]

@@ -369,11 +369,12 @@ def test_casos_pagina_vacia_no_consulta_las_denuncias():
 # --- dismiss_report ----------------------------------------------------------
 
 
-def _dismiss_db(report) -> MagicMock:
+def _dismiss_db(report, remaining: int = 1) -> MagicMock:
     db = MagicMock()
-    db.query.return_value.filter.return_value.with_for_update.return_value.first.return_value = (
-        report
-    )
+    db.get.return_value = report
+    chain = db.query.return_value.filter.return_value
+    chain.with_for_update.return_value.populate_existing.return_value.one.return_value = report
+    chain.scalar.return_value = remaining
     return db
 
 
@@ -387,18 +388,73 @@ def _pending(reported: uuid.UUID, status: ReportStatus = ReportStatus.PENDING) -
     )
 
 
+def _run_dismiss(report_id, moderator, db, clear=None):
+    clear = clear or AsyncMock()
+    with patch("app.routers.reports.clear_review", new=clear):
+        result = asyncio.run(dismiss_report(report_id, _context(moderator, "MODERATOR"), db))
+    return result, clear
+
+
 def test_descartar_marca_la_denuncia_y_confirma():
     moderator = uuid.uuid4()
     report = _pending(uuid.uuid4())
     db = _dismiss_db(report)
 
-    result = asyncio.run(dismiss_report(report.id, _context(moderator, "MODERATOR"), db))
+    result, _ = _run_dismiss(report.id, moderator, db)
 
     assert result is report
     assert report.status == ReportStatus.DISMISSED
     assert report.resolved_at is not None
     assert report.resolved_by == moderator
     db.commit.assert_called_once()
+
+
+def test_descartar_toma_el_lock_del_usuario_antes_que_la_fila():
+    report = _pending(uuid.uuid4())
+    db = _dismiss_db(report)
+
+    _run_dismiss(report.id, uuid.uuid4(), db)
+
+    assert db.execute.call_args.args[1] == {"key": f"report-target:{report.reported_id}"}
+    calls = [name for name, _args, _kwargs in db.mock_calls]
+    assert calls.index("execute") < calls.index("query().filter().with_for_update")
+
+
+def test_descartar_la_ultima_pendiente_saca_la_revision():
+    report = _pending(uuid.uuid4())
+    db = _dismiss_db(report, remaining=0)
+    order = []
+    clear = AsyncMock(side_effect=lambda _id: order.append("clear"))
+    db.commit.side_effect = lambda: order.append("commit")
+
+    result, _ = _run_dismiss(report.id, uuid.uuid4(), db, clear)
+
+    assert result.status == ReportStatus.DISMISSED
+    clear.assert_awaited_once_with(str(report.reported_id))
+    assert order == ["clear", "commit"]
+
+
+def test_descartar_con_otras_pendientes_no_llama_a_identity():
+    report = _pending(uuid.uuid4())
+    db = _dismiss_db(report, remaining=2)
+
+    _, clear = _run_dismiss(report.id, uuid.uuid4(), db)
+
+    clear.assert_not_awaited()
+    db.commit.assert_called_once()
+
+
+def test_descartar_la_ultima_si_identity_falla_no_descarta():
+    report = _pending(uuid.uuid4())
+    db = _dismiss_db(report, remaining=0)
+    clear = AsyncMock(side_effect=HTTPException(status_code=503, detail="down"))
+
+    with pytest.raises(HTTPException) as caught:
+        _run_dismiss(report.id, uuid.uuid4(), db, clear)
+
+    assert caught.value.status_code == 503
+    db.rollback.assert_called_once()
+    db.commit.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -416,7 +472,7 @@ def test_descartar_rechaza_sin_cambiar_nada(own, status, expected):
     db = _dismiss_db(report)
 
     with pytest.raises(HTTPException) as caught:
-        asyncio.run(dismiss_report(uuid.uuid4(), _context(moderator, "MODERATOR"), db))
+        _run_dismiss(uuid.uuid4(), moderator, db)
 
     assert caught.value.status_code == expected
     db.commit.assert_not_called()

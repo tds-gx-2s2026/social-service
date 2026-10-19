@@ -212,14 +212,24 @@ async def list_report_cases(
     return AdminReportCasePage(items=items, page=page, hasNext=has_next)
 
 
-def _lock_report(db: Session, report_id: UUID) -> Report | None:
-    """Lee la denuncia con FOR UPDATE para que dos cierres no se pisen.
+def _lock_report(db: Session, report_id: UUID, reported_id: UUID) -> Report:
+    """Toma el lock del usuario denunciado y despues la fila de la denuncia.
 
-    Se espera con run_in_threadpool por lo mismo que _lock_reported_user:
-    resolve_case sostiene las filas del caso durante la llamada a Identity, y
-    un descarte que esperara bloqueando el event loop no lo dejaria terminar.
+    El orden es el mismo que resolve_case (advisory lock y despues las filas
+    con el UPDATE), asi un descarte y un resolve del mismo usuario nunca
+    quedan esperandose en cruz: el segundo espera el advisory lock sin tener
+    ninguna fila. Por eso dismiss_report lee primero la denuncia sin lock,
+    solo para conocer reported_id.
+
+    populate_existing pisa la copia de esa primera lectura: si un resolve
+    cerro la denuncia mientras se esperaba el lock, el estado que se mira
+    despues es el confirmado. Las esperas van en el threadpool por lo mismo
+    que _lock_reported_user.
     """
-    return db.query(Report).filter(Report.id == report_id).with_for_update().first()
+    _lock_reported_user(db, reported_id)
+    return (
+        db.query(Report).filter(Report.id == report_id).with_for_update().populate_existing().one()
+    )
 
 
 @admin_router.post("/{report_id}/dismiss", response_model=ReportClosedResponse)
@@ -230,21 +240,42 @@ async def dismiss_report(
 ):
     """Descarta una denuncia infundada (D3): sale del caso y baja la severidad.
 
-    No cambia el estado de la cuenta ni reevalua el umbral: si ya estaba en
-    revision, sigue asi hasta que se resuelva el caso.
+    No reevalua el umbral: si la cuenta ya estaba en revision y le quedan
+    pendientes, sigue asi hasta que se resuelva el caso. Si era la ultima
+    pendiente, el caso desaparece de la lista y nadie podria resolverlo, asi
+    que le saca la revision en el mismo paso, con la misma falla cerrada que
+    resolve_case: si Identity no confirma, el descarte se revierte y responde
+    503.
     """
-    report = await run_in_threadpool(_lock_report, db, report_id)
+    report = db.get(Report, report_id)
     if report is None:
         raise HTTPException(status_code=404, detail="Report not found")
     # D10: nadie cierra denuncias contra si mismo.
     if report.reported_id == UUID(moderator.sub):
         raise HTTPException(status_code=403, detail="Cannot close reports against yourself")
+
+    report = await run_in_threadpool(_lock_report, db, report_id, report.reported_id)
     if report.status != ReportStatus.PENDING:
+        db.rollback()
         raise HTTPException(status_code=409, detail="Report already closed")
 
     report.status = ReportStatus.DISMISSED
     report.resolved_at = datetime.now(UTC)
     report.resolved_by = UUID(moderator.sub)
+    db.flush()
+
+    remaining = (
+        db.query(func.count(Report.id))
+        .filter(Report.reported_id == report.reported_id, Report.status == ReportStatus.PENDING)
+        .scalar()
+    )
+    if remaining == 0:
+        try:
+            await clear_review(str(report.reported_id))
+        except HTTPException:
+            db.rollback()
+            raise
+
     db.commit()
     db.refresh(report)
     return report
@@ -253,10 +284,10 @@ async def dismiss_report(
 def _close_pending(db: Session, user_id: UUID, moderator_id: UUID) -> int:
     """Toma el lock del usuario y pasa sus denuncias pendientes a RESOLVED.
 
-    Las dos esperas van juntas en el threadpool. La del UPDATE tambien puede
-    ser larga: un descarte sale de _lock_report con la fila tomada y la
-    sostiene hasta que su corrutina vuelve a correr en el loop para hacer
-    commit. Si el UPDATE esperara bloqueando el loop, ese commit no llegaria.
+    Las dos esperas van juntas en el threadpool. La larga es la del lock: un
+    descarte de la ultima pendiente lo sostiene durante su llamada a Identity.
+    Como dismiss_report toma la fila recien despues del mismo lock, cuando el
+    UPDATE corre ningun descarte puede tener tomadas filas de este usuario.
     """
     _lock_reported_user(db, user_id)
     return (

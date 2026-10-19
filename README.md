@@ -398,7 +398,7 @@ redirect terminarían en `401`: conviene pegarle directo a `/blocks`.
 | POST | `/reports/{userId}` | Bearer | Denuncia al usuario con un motivo. `400` si es uno mismo, `404` si el usuario no existe o ya está en revisión, `409` si el mismo usuario ya lo denunció en las últimas 24 horas, `422` si el motivo no es válido. |
 | GET | `/admin/reports?cursor=` | Bearer con rol `MODERATOR` o `SUPERADMIN` | Denuncias pendientes para el backoffice, de la más nueva a la más vieja, de a 20. `403` para otros roles. |
 | GET | `/admin/reports/cases?page=` | Bearer con rol `MODERATOR` o `SUPERADMIN` | Casos de denuncias (un usuario denunciado con sus denuncias pendientes), del más grave al menos, de a 20. `page` arranca en 0. `403` para otros roles, `422` si `page` es negativa. |
-| POST | `/admin/reports/{reportId}/dismiss` | Bearer con rol `MODERATOR` o `SUPERADMIN` | Descarta una denuncia infundada. `403` si la denuncia es contra el propio administrador o para otros roles, `404` si no existe, `409` si ya está cerrada. |
+| POST | `/admin/reports/{reportId}/dismiss` | Bearer con rol `MODERATOR` o `SUPERADMIN` | Descarta una denuncia infundada. `403` si la denuncia es contra el propio administrador o para otros roles, `404` si no existe, `409` si ya está cerrada, `503` si era la última pendiente del usuario e Identity no confirmó sacarle la revisión. |
 | POST | `/admin/reports/cases/{userId}/resolve` | Bearer con rol `MODERATOR` o `SUPERADMIN` | Resuelve el caso: cierra todas las denuncias pendientes del usuario y le saca la revisión. `403` si el caso es contra el propio administrador o para otros roles, `404` si no hay denuncias pendientes, `503` si Identity no confirma. |
 
 El body de `POST /reports/{userId}` es `{"reason": "<motivo>"}`, con uno de
@@ -458,9 +458,17 @@ páginas:
 ```
 
 **Descartar** cierra una sola denuncia infundada: pasa a `DISMISSED`, sale del
-caso y baja su severidad. No cambia el estado de la cuenta: si ya estaba en
-revisión, sigue así hasta que se resuelva el caso. Responde
+caso y baja su severidad. No reevalúa el umbral: si la cuenta ya estaba en
+revisión y le quedan pendientes, sigue así hasta que se resuelva el caso. Si era
+la última pendiente del usuario, el caso desaparecería de la lista sin que nadie
+pudiera resolverlo, así que Social llama a `review-cleared` (igual que Resolver)
+antes de confirmar el descarte. Responde
 `{"id", "status": "DISMISSED", "resolvedAt", "resolvedBy"}`.
+
+Descartar la última pendiente falla cerrado como Resolver: si Identity no
+confirma, la denuncia sigue pendiente y el endpoint responde `503`. Toma el
+mismo advisory lock que Resolver, antes de la fila de la denuncia, así los dos
+cierres nunca se esperan en cruz.
 
 **Resolver** cierra el caso entero: todas las denuncias pendientes del usuario
 pasan a `RESOLVED` y Social llama a `POST /internal/users/{userId}/review-cleared`
