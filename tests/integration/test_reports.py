@@ -735,3 +735,59 @@ def test_descartar_mientras_se_resuelve_no_frena_el_event_loop(session_factory):
 
     assert resolved.resolvedCount == 1
     assert isinstance(dismissed, HTTPException) and dismissed.status_code == 409
+
+
+def test_resolver_mientras_se_descarta_no_frena_el_event_loop(session_factory):
+    """El orden inverso: el descarte ya tiene la fila y todavia no hizo commit.
+
+    _lock_report devuelve la fila bloqueada desde el threadpool, asi que el
+    descarte la sostiene hasta que su corrutina vuelve a correr en el loop.
+    Si el UPDATE del resolve esperara esa fila bloqueando el loop, el descarte
+    nunca llegaria a su commit. El lock_timeout hace que ese caso falle a los
+    3 s en vez de colgar el test.
+    """
+    import asyncio
+
+    from fastapi import HTTPException
+    from sqlalchemy import text
+
+    from app.routers.reports import resolve_case
+
+    target = uuid.uuid4()
+    setup = session_factory()
+    report = Report(reporter_id=uuid.uuid4(), reported_id=target, reason=ReportReason.SPAM)
+    setup.add(report)
+    setup.commit()
+    report_id = report.id
+    setup.close()
+
+    moderator = AuthenticatedContext(sub=str(uuid.uuid4()), role="MODERATOR", sid="s")
+
+    async def scenario():
+        dismisser_db, resolver_db = session_factory(), session_factory()
+        resolver_db.execute(text("SET lock_timeout = '3s'"))
+        # Como dismiss_report despues de _lock_report: fila tomada, commit pendiente.
+        held = dismisser_db.query(Report).filter(Report.id == report_id).with_for_update().one()
+
+        async def finish_dismiss():
+            await asyncio.sleep(0.5)
+            held.status = ReportStatus.DISMISSED
+            held.resolved_at = datetime.now(UTC)
+            dismisser_db.commit()
+
+        try:
+            with patch("app.routers.reports.clear_review", new=AsyncMock()) as clear:
+                dismisser = asyncio.create_task(finish_dismiss())
+                resolver = asyncio.create_task(resolve_case(target, moderator, resolver_db))
+                results = await asyncio.gather(dismisser, resolver, return_exceptions=True)
+                return results, clear
+        finally:
+            dismisser_db.close()
+            resolver_db.close()
+
+    (dismissed, resolved), clear = asyncio.run(scenario())
+
+    assert dismissed is None
+    # La unica pendiente quedo descartada: el resolve ya no encuentra nada.
+    assert isinstance(resolved, HTTPException) and resolved.status_code == 404
+    clear.assert_not_awaited()

@@ -250,6 +250,29 @@ async def dismiss_report(
     return report
 
 
+def _close_pending(db: Session, user_id: UUID, moderator_id: UUID) -> int:
+    """Toma el lock del usuario y pasa sus denuncias pendientes a RESOLVED.
+
+    Las dos esperas van juntas en el threadpool. La del UPDATE tambien puede
+    ser larga: un descarte sale de _lock_report con la fila tomada y la
+    sostiene hasta que su corrutina vuelve a correr en el loop para hacer
+    commit. Si el UPDATE esperara bloqueando el loop, ese commit no llegaria.
+    """
+    _lock_reported_user(db, user_id)
+    return (
+        db.query(Report)
+        .filter(Report.reported_id == user_id, Report.status == ReportStatus.PENDING)
+        .update(
+            {
+                Report.status: ReportStatus.RESOLVED,
+                Report.resolved_at: datetime.now(UTC),
+                Report.resolved_by: moderator_id,
+            },
+            synchronize_session=False,
+        )
+    )
+
+
 @admin_router.post("/cases/{user_id}/resolve", response_model=CaseResolvedResponse)
 async def resolve_case(
     user_id: UUID,
@@ -270,20 +293,7 @@ async def resolve_case(
     if user_id == moderator_id:
         raise HTTPException(status_code=403, detail="Cannot close reports against yourself")
 
-    await run_in_threadpool(_lock_reported_user, db, user_id)
-
-    resolved_count = (
-        db.query(Report)
-        .filter(Report.reported_id == user_id, Report.status == ReportStatus.PENDING)
-        .update(
-            {
-                Report.status: ReportStatus.RESOLVED,
-                Report.resolved_at: datetime.now(UTC),
-                Report.resolved_by: moderator_id,
-            },
-            synchronize_session=False,
-        )
-    )
+    resolved_count = await run_in_threadpool(_close_pending, db, user_id, moderator_id)
     if resolved_count == 0:
         db.rollback()
         raise HTTPException(status_code=404, detail="No pending reports for this user")
