@@ -275,6 +275,15 @@ del token validado; el endpoint no acepta un `viewerId` enviado por el cliente.
 transacción: `viewerFollowingCount` y `targetFollowersCount`. La siguiente
 consulta a `feed-authors` deja de incluir al usuario eliminado.
 
+## Contadores para el Backoffice
+
+`GET /internal/users/{user_id}/follow-counts` devuelve
+`{"followers": 7, "following": 3}` para el detalle de usuario del Backoffice
+([udesa-x#53](https://github.com/tds-gx-2s2026/udesa-x/issues/53)). Lo llama
+Identity con `X-Internal-Api-Key`. Cuenta sólo follows `ACCEPTED`, igual que el
+perfil público, y un id sin relaciones devuelve ceros: si el usuario existe lo
+decide Identity.
+
 ## Eliminación de cuenta
 
 `POST /internal/users/{user_id}/deleted` es el aviso que manda Identity cuando
