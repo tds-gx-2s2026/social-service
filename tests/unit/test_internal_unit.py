@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from app.auth import verify_internal_service
 from app.database import get_db
 from app.main import app
-from app.models import Follow
+from app.models import Follow, FollowStatus, NotificationOutbox
 
 
 @pytest.fixture
@@ -98,3 +98,25 @@ def test_delete_user_llama_commit_exactamente_una_vez(client, mock_db):
     client.post(f"/internal/users/{user_id}/deleted")
 
     mock_db.commit.assert_called_once()
+
+
+def test_aceptar_pendientes_deja_un_evento_por_cada_nuevo_seguidor(client, mock_db):
+    # Una cuenta que pasa a pública acepta sus solicitudes: cada solicitante es
+    # un seguidor nuevo para la notificación de H1 (udesa-x#45).
+    followee = uuid.uuid4()
+    pending = [
+        Follow(follower_id=uuid.uuid4(), followee_id=followee, status=FollowStatus.PENDING)
+        for _ in range(2)
+    ]
+    mock_db.query.return_value.filter.return_value.all.return_value = pending
+
+    response = client.post(f"/internal/users/{followee}/accept-pending-follows")
+
+    assert response.json() == {"accepted": 2}
+    events = [
+        call.args[0]
+        for call in mock_db.add.call_args_list
+        if isinstance(call.args[0], NotificationOutbox)
+    ]
+    assert sorted(event.actor_id for event in events) == sorted(f.follower_id for f in pending)
+    assert all(event.recipient_id == followee for event in events)

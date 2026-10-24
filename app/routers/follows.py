@@ -9,6 +9,7 @@ from app.auth import AuthenticatedContext, get_current_user, get_user_privacy
 from app.database import get_db
 from app.follow_counts import follow_pair_counts
 from app.models import Follow, FollowRequestLog, FollowStatus
+from app.notification_outbox import record_follow_accepted
 from app.pair_locks import lock_user_pair
 from app.pair_locks import pair_is_blocked as _pair_is_blocked
 from app.schemas import FollowResponse, UnfollowResponse
@@ -84,6 +85,10 @@ async def create_follow(
 
     db.add(follow)
     db.add(FollowRequestLog(follower_id=follower_id))
+    if status == FollowStatus.ACCEPTED:
+        # Mismo commit que el follow: si la carrera de abajo lo descarta, el
+        # evento se descarta con él (H1, udesa-x#45).
+        record_follow_accepted(db, follower_id, user_id)
 
     try:
         db.commit()

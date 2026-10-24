@@ -20,7 +20,7 @@ from sqlalchemy.exc import IntegrityError
 from app.auth import AuthenticatedContext, get_current_user
 from app.database import get_db
 from app.main import app
-from app.models import Block, Follow, FollowRequestLog, FollowStatus
+from app.models import Block, Follow, FollowRequestLog, FollowStatus, NotificationOutbox
 
 
 @pytest.fixture
@@ -124,6 +124,25 @@ def test_crea_follow_accepted_para_cuenta_publica(client, mock_db):
     mock_db.commit.assert_called_once()
 
 
+def test_un_follow_aceptado_deja_el_evento_de_nuevo_seguidor_en_el_outbox(client, mock_db):
+    # H1 (udesa-x#45): el evento va en la misma transacción que el follow.
+    mock_db.query.return_value.filter.return_value.first.return_value = None
+    target_id = str(uuid.uuid4())
+
+    with patch("app.routers.follows.get_user_privacy", return_value=False):
+        client.post(f"/follows/{target_id}")
+
+    events = [
+        call.args[0]
+        for call in mock_db.add.call_args_list
+        if isinstance(call.args[0], NotificationOutbox)
+    ]
+    assert len(events) == 1
+    assert events[0].event_type == "social.follow.accepted"
+    assert str(events[0].recipient_id) == target_id
+    assert events[0].sent_at is None
+
+
 def test_crea_follow_pending_para_cuenta_privada(client, mock_db):
     # Arrange: no existe follow previo; Identity dice que la cuenta es privada
     mock_db.query.return_value.filter.return_value.first.return_value = None
@@ -136,6 +155,9 @@ def test_crea_follow_pending_para_cuenta_privada(client, mock_db):
     # Assert: queda pendiente de aprobacion
     assert response.status_code == 201
     assert response.json()["status"] == FollowStatus.PENDING.value
+    # Una solicitud pendiente todavía no es un seguidor: no hay evento.
+    added = [call.args[0] for call in mock_db.add.call_args_list]
+    assert not any(isinstance(item, NotificationOutbox) for item in added)
 
 
 def test_rechaza_la_solicitud_51_en_una_hora(client, mock_db):

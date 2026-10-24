@@ -9,6 +9,7 @@ from app.auth import AuthenticatedContext, get_current_user, verify_internal_ser
 from app.database import get_db
 from app.follow_counts import follow_counts
 from app.models import Block, Follow, FollowStatus
+from app.notification_outbox import record_follow_accepted
 from app.schemas import FollowCountsResponse
 
 router = APIRouter(prefix="/internal", tags=["internal"])
@@ -33,6 +34,8 @@ async def accept_all_pending(
     for follow in pending:
         follow.status = FollowStatus.ACCEPTED
         follow.accepted_at = now
+        # Cada solicitante pasa a ser seguidor: un evento por cada uno (H1).
+        record_follow_accepted(db, follow.follower_id, user_id, now=now)
 
     db.commit()
     return {"accepted": len(pending)}

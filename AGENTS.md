@@ -43,6 +43,11 @@ body; only API-key routes such as `/internal/users/{viewer_id}/blocked-ids` take
 a user id in the path, because the calling service vouches for it. If trusted
 identity or privacy cannot be established, fail closed.
 
+When someone gains a follower, Social writes a `social.follow.accepted` event to
+`notification_outbox` in the same transaction as the follow, and a background
+task sends pending events to notification-service (`POST /internal/events`,
+API key) with retries. It only runs when `NOTIFICATION_SERVICE_URL` is set.
+
 ## Testing
 
 Unit tests live in `tests/unit/`; integration tests in `tests/integration/` run
