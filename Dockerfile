@@ -29,6 +29,12 @@ COPY alembic.ini ./
 COPY alembic ./alembic
 COPY app ./app
 
+# CA de RDS de us-east-2, para conectarse a la base con sslmode=verify-full
+# (DATABASE_URL con sslrootcert=/app/certs/rds-us-east-2-bundle.pem). Es de root
+# y de sólo lectura: la app no puede cambiar en qué CA confía.
+RUN install -d -o root -g root -m 755 /app/certs
+COPY --chown=root:root --chmod=444 config/rds/us-east-2-bundle.pem /app/certs/rds-us-east-2-bundle.pem
+
 USER social:social
 
 EXPOSE 8000
