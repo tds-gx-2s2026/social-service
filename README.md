@@ -296,6 +296,23 @@ Identity con `X-Internal-Api-Key`. Cuenta sólo follows `ACCEPTED`, igual que el
 perfil público, y un id sin relaciones devuelve ceros: si el usuario existe lo
 decide Identity.
 
+## Eventos para notificaciones (outbox)
+
+Cuando alguien gana un seguidor, social deja el evento `social.follow.accepted` en la tabla `notification_outbox`, **en la misma transacción** que el follow (H1, [udesa-x#45](https://github.com/tds-gx-2s2026/udesa-x/issues/45); diseño en la [spec #65](https://github.com/tds-gx-2s2026/udesa-x/blob/main/docs/specs/65-base-de-notificaciones.md)). Pasa en tres lugares:
+
+- `POST /follows/{userId}` a una cuenta pública;
+- `POST /follow-requests/{requesterId}/approve` (sólo la aprobación que acepta la fila; reaprobar no lo repite);
+- `POST /internal/users/{userId}/accept-pending-follows`, un evento por cada solicitante.
+
+Un proceso dentro del servicio manda los pendientes cada `OUTBOX_DISPATCH_INTERVAL_SECONDS` (5 por defecto) a `POST {NOTIFICATION_SERVICE_URL}/internal/events`, con `X-Internal-Api-Key`:
+
+- antes de mandar, pide a identity el handle del seguidor (`/internal/users/profiles`, de a 50);
+- con un `2xx` marca el evento como enviado; si falla, reintenta a los 5 s, 30 s, 2 min y después cada 10 min, sin tope;
+- si identity no devuelve al seguidor (cuenta eliminada o suspendida), descarta el evento;
+- los enviados se borran a los 7 días.
+
+**Sin `NOTIFICATION_SERVICE_URL` el proceso no arranca** y los eventos se acumulan: social se puede desplegar antes que notification-service.
+
 ## Eliminación de cuenta
 
 `POST /internal/users/{user_id}/deleted` es el aviso que manda Identity cuando

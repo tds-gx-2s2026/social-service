@@ -1,12 +1,48 @@
+import asyncio
+import os
+from contextlib import asynccontextmanager, suppress
+
 from fastapi import Depends, FastAPI
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.database import get_db
+from app import auth, notification_dispatcher
+from app.database import SessionLocal, get_db
+from app.identity_profiles import get_profiles_batch
 from app.routers import blocks, follow_requests, follows, internal, profiles, reports
 
-app = FastAPI(title="social-service")
+NOTIFICATION_SERVICE_URL = os.environ.get("NOTIFICATION_SERVICE_URL", "").strip()
+OUTBOX_DISPATCH_INTERVAL_SECONDS = float(os.environ.get("OUTBOX_DISPATCH_INTERVAL_SECONDS", "5"))
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Arranca el envío del outbox de notificaciones si está configurado.
+
+    Sin NOTIFICATION_SERVICE_URL los eventos se acumulan y se mandan cuando se
+    configure: social puede desplegarse antes que notification-service.
+    """
+    task = None
+    if notification_dispatcher.is_enabled(NOTIFICATION_SERVICE_URL, auth.INTERNAL_API_KEY):
+        task = asyncio.create_task(
+            notification_dispatcher.run_forever(
+                SessionLocal,
+                notification_dispatcher.http_sender(
+                    NOTIFICATION_SERVICE_URL, auth.INTERNAL_API_KEY
+                ),
+                get_profiles_batch,
+                OUTBOX_DISPATCH_INTERVAL_SECONDS,
+            )
+        )
+    yield
+    if task is not None:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
+app = FastAPI(title="social-service", lifespan=lifespan)
 app.include_router(blocks.router)
 app.include_router(follow_requests.router)
 app.include_router(follows.router)

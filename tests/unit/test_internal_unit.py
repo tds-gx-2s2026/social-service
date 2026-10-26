@@ -11,11 +11,12 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.dialects import postgresql
 
 from app.auth import verify_internal_service
 from app.database import get_db
 from app.main import app
-from app.models import Follow
+from app.models import Follow, FollowStatus, NotificationOutbox
 
 
 @pytest.fixture
@@ -98,3 +99,43 @@ def test_delete_user_llama_commit_exactamente_una_vez(client, mock_db):
     client.post(f"/internal/users/{user_id}/deleted")
 
     mock_db.commit.assert_called_once()
+
+
+def test_aceptar_pendientes_deja_un_evento_por_cada_fila_que_acepto(client, mock_db):
+    # Una cuenta que pasa a pública acepta sus solicitudes: cada solicitante es
+    # un seguidor nuevo para la notificación de H1 (udesa-x#45). El evento sale
+    # sólo de las filas que este UPDATE pasó de PENDING a ACCEPTED (RETURNING).
+    followee = uuid.uuid4()
+    accepted = [uuid.uuid4(), uuid.uuid4()]
+    mock_db.execute.return_value.scalars.return_value.all.return_value = accepted
+
+    response = client.post(f"/internal/users/{followee}/accept-pending-follows")
+
+    assert response.json() == {"accepted": 2}
+    events = [
+        call.args[0]
+        for call in mock_db.add.call_args_list
+        if isinstance(call.args[0], NotificationOutbox)
+    ]
+    assert sorted(event.actor_id for event in events) == sorted(accepted)
+    assert all(event.recipient_id == followee for event in events)
+    mock_db.commit.assert_called_once()
+
+
+def test_aceptar_pendientes_filtra_por_pending_en_el_mismo_update(client, mock_db):
+    # Si en paralelo aprueban una solicitud por /follow-requests/{id}/approve,
+    # el WHERE status = PENDING del UPDATE evita aceptarla dos veces y que salgan
+    # dos eventos (review de social-service#27).
+    mock_db.execute.return_value.scalars.return_value.all.return_value = []
+
+    client.post(f"/internal/users/{uuid.uuid4()}/accept-pending-follows")
+
+    statement = mock_db.execute.call_args.args[0].compile(dialect=postgresql.dialect())
+    sql = str(statement)
+    assert sql.startswith("UPDATE follows SET status=")
+    assert "follows.status = %(status_1)s" in sql
+    assert statement.params["status_1"] == FollowStatus.PENDING
+    assert sql.endswith("RETURNING follows.follower_id")
+    assert not any(
+        isinstance(call.args[0], NotificationOutbox) for call in mock_db.add.call_args_list
+    )

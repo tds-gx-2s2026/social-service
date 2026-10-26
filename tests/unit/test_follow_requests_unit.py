@@ -15,7 +15,7 @@ from fastapi import HTTPException
 from app.auth import AuthenticatedContext
 from app.follow_counts import FollowCounts
 from app.hydrated_pages import PAGE_SIZE
-from app.models import Follow, FollowStatus
+from app.models import Follow, FollowStatus, NotificationOutbox
 from app.routers.follow_requests import (
     NOT_FOUND,
     approve_follow_request,
@@ -166,6 +166,34 @@ def test_aprobar_pendiente_la_acepta_y_devuelve_seguidores():
     assert result.followersCount == 7
     lock.assert_called_once_with(db, requester, viewer)
     db.commit.assert_called_once()
+
+
+def test_aprobar_deja_el_evento_de_nuevo_seguidor_en_el_outbox():
+    # H1 (udesa-x#45): quien aprueba gana un seguidor, el solicitante.
+    requester, viewer = uuid.uuid4(), uuid.uuid4()
+    db = MagicMock()
+    db.execute.return_value.rowcount = 1
+
+    _approve(db, requester, viewer)
+
+    events = [
+        call.args[0]
+        for call in db.add.call_args_list
+        if isinstance(call.args[0], NotificationOutbox)
+    ]
+    assert len(events) == 1
+    assert events[0].actor_id == requester
+    assert events[0].recipient_id == viewer
+
+
+def test_reaprobar_una_solicitud_ya_aceptada_no_repite_el_evento():
+    db = MagicMock()
+    db.execute.return_value.rowcount = 0
+    db.query.return_value.filter.return_value.first.return_value = (uuid.uuid4(),)
+
+    _approve(db, uuid.uuid4(), uuid.uuid4())
+
+    assert not any(isinstance(call.args[0], NotificationOutbox) for call in db.add.call_args_list)
 
 
 def test_aprobar_dos_veces_es_idempotente():

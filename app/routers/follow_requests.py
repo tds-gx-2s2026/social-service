@@ -19,6 +19,7 @@ from app.follow_counts import follow_counts
 from app.hydrated_pages import Keyset, fill_hydrated_page
 from app.identity_profiles import get_profiles_batch
 from app.models import Follow, FollowStatus
+from app.notification_outbox import record_follow_accepted
 from app.pair_locks import lock_user_pair, pair_is_blocked
 from app.schemas import (
     FollowRequestApproveResponse,
@@ -117,6 +118,9 @@ async def approve_follow_request(
         .where(_pair_filter(requester_id, followee_id), Follow.status == FollowStatus.PENDING)
         .values(status=FollowStatus.ACCEPTED, accepted_at=datetime.now(UTC))
     ).rowcount
+    if approved == 1:
+        # Sólo la transacción que aceptó la fila emite el evento: reaprobar no lo repite.
+        record_follow_accepted(db, requester_id, followee_id)
     if approved == 0:
         already_accepted = (
             db.query(Follow.id)
