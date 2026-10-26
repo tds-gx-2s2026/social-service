@@ -6,10 +6,23 @@ from unittest.mock import AsyncMock, patch
 
 from app import auth
 from app.models import Follow, FollowStatus, NotificationOutbox
-from app.notification_dispatcher import dispatch_batch
+from app.notification_dispatcher import BACKOFF_SECONDS, LEASE, dispatch_batch
 from app.notification_outbox import record_follow_accepted
+from tests.integration.conftest import TestSessionLocal
 
 KEY_HEADER = {"X-Internal-Api-Key": "test-key"}
+
+
+def _follow(db_session, follower, followee, now):
+    db_session.add(
+        Follow(
+            follower_id=follower,
+            followee_id=followee,
+            status=FollowStatus.ACCEPTED,
+            accepted_at=now,
+        )
+    )
+    record_follow_accepted(db_session, follower, followee, now=now)
 
 
 def _outbox(db_session):
@@ -75,8 +88,8 @@ def test_aceptar_pendientes_no_emite_por_una_solicitud_ya_aprobada(client, db_se
 async def test_el_envio_marca_los_vencidos_y_deja_los_futuros(db_session):
     now = datetime.now(UTC)
     due, future = uuid.uuid4(), uuid.uuid4()
-    record_follow_accepted(db_session, due, uuid.uuid4(), now=now - timedelta(seconds=10))
-    record_follow_accepted(db_session, future, uuid.uuid4(), now=now + timedelta(minutes=5))
+    _follow(db_session, due, uuid.uuid4(), now - timedelta(seconds=10))
+    _follow(db_session, future, uuid.uuid4(), now + timedelta(minutes=5))
     db_session.commit()
     send = AsyncMock(return_value=True)
     profiles = AsyncMock(return_value={str(due): {"username": "@ana"}})
@@ -101,3 +114,64 @@ async def test_los_enviados_hace_mas_de_una_semana_se_borran(db_session):
     await dispatch_batch(db_session, AsyncMock(), AsyncMock(), now=now)
 
     assert _outbox(db_session) == []
+
+
+async def test_mientras_manda_no_quedan_filas_bloqueadas(db_session):
+    # Review de social-service#27: la red queda fuera de la transacción.
+    now = datetime.now(UTC)
+    follower = uuid.uuid4()
+    _follow(db_session, follower, uuid.uuid4(), now - timedelta(seconds=10))
+    db_session.commit()
+    seen = {}
+
+    async def send(payload):
+        with TestSessionLocal() as other:
+            row = (
+                other.query(NotificationOutbox)
+                .filter(NotificationOutbox.event_id == payload["eventId"])
+                .with_for_update(nowait=True)
+                .one()
+            )
+            seen["next_attempt_at"] = row.next_attempt_at
+        return True
+
+    profiles = AsyncMock(return_value={str(follower): {"username": "@ana"}})
+    report = await dispatch_batch(db_session, send, profiles, now=now)
+
+    assert report["sent"] == 1
+    assert seen["next_attempt_at"] == now + LEASE
+    [event] = _outbox(db_session)
+    assert event.sent_at is not None
+
+
+async def test_un_follow_deshecho_antes_del_envio_no_se_notifica(client, db_session):
+    now = datetime.now(UTC)
+    follower, followee = uuid.uuid4(), uuid.uuid4()
+    _follow(db_session, follower, followee, now - timedelta(seconds=10))
+    db_session.commit()
+    db_session.query(Follow).delete()
+    db_session.commit()
+    send = AsyncMock(return_value=True)
+
+    report = await dispatch_batch(db_session, send, AsyncMock(), now=now)
+
+    send.assert_not_called()
+    assert report == {"sent": 0, "retry": 0, "skipped": 1}
+    [event] = _outbox(db_session)
+    assert event.sent_at is not None
+
+
+async def test_un_envio_fallido_queda_para_reintentar(db_session):
+    now = datetime.now(UTC)
+    follower = uuid.uuid4()
+    _follow(db_session, follower, uuid.uuid4(), now - timedelta(seconds=10))
+    db_session.commit()
+    profiles = AsyncMock(return_value={str(follower): {"username": "@ana"}})
+
+    report = await dispatch_batch(db_session, AsyncMock(return_value=False), profiles, now=now)
+
+    assert report["retry"] == 1
+    [event] = _outbox(db_session)
+    assert event.sent_at is None
+    assert event.attempts == 1
+    assert event.next_attempt_at == now + timedelta(seconds=BACKOFF_SECONDS[0])

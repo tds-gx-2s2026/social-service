@@ -26,12 +26,14 @@ def _event(actor=None, attempts=0):
     )
 
 
-def _db_with(pending):
+def _db_with(pending, unfollowed=()):
+    """Sesión falsa: `pending` son los vencidos; sus follows siguen en pie salvo `unfollowed`."""
     db = MagicMock()
     query = db.query.return_value.filter.return_value
     query.order_by.return_value.limit.return_value.with_for_update.return_value.all.return_value = (
         pending
     )
+    query.all.return_value = [(e.actor_id, e.recipient_id) for e in pending if e not in unfollowed]
     return db
 
 
@@ -60,7 +62,39 @@ async def test_manda_cada_pendiente_con_el_handle_del_seguidor_y_lo_marca_enviad
     }
     assert event.sent_at == NOW
     assert report == {"sent": 1, "retry": 0, "skipped": 0}
-    db.commit.assert_called_once()
+    # Una transacción para tomar el lote y otra para guardar el resultado.
+    assert db.commit.call_count == 2
+
+
+async def test_el_lote_se_confirma_antes_de_mandar_y_queda_reservado():
+    # Review de social-service#27: no se mantiene el FOR UPDATE durante la red.
+    event = _event()
+    db = _db_with([event])
+    seen = {}
+
+    async def send(payload):
+        seen["commits"] = db.commit.call_count
+        seen["next_attempt_at"] = event.next_attempt_at
+        return True
+
+    await dispatcher.dispatch_batch(db, send, _profiles_for(event), now=NOW)
+
+    assert seen == {"commits": 1, "next_attempt_at": NOW + dispatcher.LEASE}
+
+
+async def test_si_ya_no_lo_sigue_descarta_el_evento_sin_pedir_handles():
+    # Review de social-service#27: dejar de seguir o bloquear antes del envío.
+    kept, unfollowed = _event(), _event()
+    db = _db_with([kept, unfollowed], unfollowed=[unfollowed])
+    send = AsyncMock(return_value=True)
+    profiles = _profiles_for(kept)
+
+    report = await dispatcher.dispatch_batch(db, send, profiles, now=NOW)
+
+    profiles.assert_awaited_once_with([str(kept.actor_id)])
+    assert [call.args[0]["eventId"] for call in send.call_args_list] == [str(kept.event_id)]
+    assert unfollowed.sent_at == NOW
+    assert report == {"sent": 1, "retry": 0, "skipped": 1}
 
 
 async def test_si_notificaciones_falla_reintenta_mas_tarde_con_espera_creciente():
