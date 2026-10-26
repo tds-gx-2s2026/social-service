@@ -48,6 +48,30 @@ def test_aceptar_pendientes_guarda_un_evento_por_solicitante(client, db_session,
     assert sorted(e.actor_id for e in _outbox(db_session)) == sorted(requesters)
 
 
+def test_aceptar_pendientes_no_emite_por_una_solicitud_ya_aprobada(client, db_session, monkeypatch):
+    # Una solicitud que ya aprobó /follow-requests/{id}/approve no vuelve a
+    # aceptarse ni genera un segundo evento (review de social-service#27).
+    monkeypatch.setattr(auth, "INTERNAL_API_KEY", "test-key")
+    followee, pending, approved = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    db_session.add_all(
+        [
+            Follow(follower_id=pending, followee_id=followee, status=FollowStatus.PENDING),
+            Follow(
+                follower_id=approved,
+                followee_id=followee,
+                status=FollowStatus.ACCEPTED,
+                accepted_at=datetime.now(UTC),
+            ),
+        ]
+    )
+    db_session.commit()
+
+    response = client.post(f"/internal/users/{followee}/accept-pending-follows", headers=KEY_HEADER)
+
+    assert response.json() == {"accepted": 1}
+    assert [e.actor_id for e in _outbox(db_session)] == [pending]
+
+
 async def test_el_envio_marca_los_vencidos_y_deja_los_futuros(db_session):
     now = datetime.now(UTC)
     due, future = uuid.uuid4(), uuid.uuid4()

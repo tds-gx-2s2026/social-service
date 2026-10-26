@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import func, or_
+from sqlalchemy import func, or_, update
 from sqlalchemy.orm import Session
 
 from app.auth import AuthenticatedContext, get_current_user, verify_internal_service
@@ -24,21 +24,27 @@ async def accept_all_pending(
     user_id: str,
     db: Session = Depends(get_db),
 ):
-    pending = (
-        db.query(Follow)
-        .filter(Follow.followee_id == user_id, Follow.status == FollowStatus.PENDING)
+    now = datetime.now(UTC)
+    # Un solo UPDATE condicionado a PENDING, como en /follow-requests/{id}/approve:
+    # si aprueban la misma solicitud en paralelo, Postgres serializa las dos
+    # escrituras y la segunda ya no la encuentra pendiente. Así no se acepta dos
+    # veces ni salen dos eventos para el mismo seguidor.
+    accepted = (
+        db.execute(
+            update(Follow)
+            .where(Follow.followee_id == user_id, Follow.status == FollowStatus.PENDING)
+            .values(status=FollowStatus.ACCEPTED, accepted_at=now)
+            .returning(Follow.follower_id)
+        )
+        .scalars()
         .all()
     )
-
-    now = datetime.now(UTC)
-    for follow in pending:
-        follow.status = FollowStatus.ACCEPTED
-        follow.accepted_at = now
-        # Cada solicitante pasa a ser seguidor: un evento por cada uno (H1).
-        record_follow_accepted(db, follow.follower_id, user_id, now=now)
+    # Cada solicitante aceptado acá pasa a ser seguidor: un evento por cada uno (H1).
+    for follower_id in accepted:
+        record_follow_accepted(db, follower_id, user_id, now=now)
 
     db.commit()
-    return {"accepted": len(pending)}
+    return {"accepted": len(accepted)}
 
 
 @router.post(
