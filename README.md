@@ -225,9 +225,21 @@ aplica un docente.
 - **Imagen**: `172786533418.dkr.ecr.us-east-2.amazonaws.com/tds-group-2/social-service:latest`,
   construida con el `Dockerfile` productivo (`Dockerfile.test` sigue siendo la de
   CI), con `imagePullPolicy: Always`.
-- **Base de datos**: PostgreSQL en Neon (endpoint directo, sin pooler). La
-  connection string, con `sslmode=require`, llega por el GitHub Secret
-  `DATABASE_URL`.
+- **Base de datos**: PostgreSQL 18 en Amazon RDS (`tds-group-2-db`, privada,
+  en la VPC del cluster), base `social_db` con el rol `social_owner`
+  ([udesa-x#254](https://github.com/tds-gx-2s2026/udesa-x/blob/main/docs/specs/254-migracion-rds.md)).
+  La connection string llega por el GitHub Secret `DATABASE_URL` y usa
+  `sslmode=verify-full`: además de cifrar, la app comprueba que el servidor es
+  la instancia RDS, contra las CA de us-east-2 que la imagen trae en
+  `/app/certs/rds-us-east-2-bundle.pem` (`config/rds/` en el repo):
+
+  ```text
+  postgresql://social_owner:<contraseña>@tds-group-2-db.cze2woweg3po.us-east-2.rds.amazonaws.com:5432/social_db?sslmode=verify-full&sslrootcert=/app/certs/rds-us-east-2-bundle.pem
+  ```
+
+  El bundle sale de `https://truststore.pki.rds.amazonaws.com/us-east-2/us-east-2-bundle.pem`.
+  `tests/unit/test_rds_ca_bundle.py` falla si deja de incluir la CA vigente de
+  la instancia (`rds-ca-rsa4096-g1`) o si incluye CA de otras regiones.
 - **Migraciones**: el initContainer `migrate` usa la misma imagen y corre
   `alembic upgrade head` antes de levantar la app. Si falla, la app no arranca y
   el error se ve con `kubectl logs <pod> -c migrate -n tds-group-2`.
