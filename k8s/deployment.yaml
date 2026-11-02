@@ -63,6 +63,11 @@ spec:
                 configMapKeyRef:
                   name: social-service-config
                   key: identity-service-timeout-ms
+            - name: NOTIFICATION_SERVICE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: social-service-config
+                  key: notification-service-url
           livenessProbe:
             tcpSocket:
               port: 8000

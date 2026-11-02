@@ -577,3 +577,12 @@ ajenas. Un `requesterId` que no es UUID responde `422`.
 - Approve y reject toman el mismo lock del par que `POST /follows` y `POST /blocks`, y modifican la fila con un `UPDATE`/`DELETE` condicionado a `status = 'PENDING'`. Entre aprobar, rechazar y cancelar gana uno solo, y nunca hay filas duplicadas.
 - Un bloqueo concurrente espera a que la aprobación confirme y después borra el follow: nunca quedan bloqueo y follow vivos a la vez.
 - **Cuentas eliminadas:** aprobar no consulta a Identity. Si el solicitante borró su cuenta y el aviso `POST /internal/users/{id}/deleted` todavía no llegó, la fila puede quedar `ACCEPTED` hasta que el aviso la borre (consistencia eventual, ADR 0005). La lista no muestra a los eliminados porque Identity los omite.
+
+
+### Habilitación del outbox en EKS (#267)
+
+El Deployment toma `NOTIFICATION_SERVICE_URL` del ConfigMap, apuntando al Service
+interno de Notification. Desplegar primero notification-service y verificar su
+readiness; después desplegar Social para vaciar los eventos pendientes. Si
+Notification no responde, el outbox conserva los pendientes y reintenta con el
+backoff existente. No se cambia el Namespace ni el Ingress.
