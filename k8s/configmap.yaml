@@ -6,3 +6,4 @@ metadata:
 data:
   identity-service-url: "http://identity-service:8080"
   identity-service-timeout-ms: "2000"
+  notification-service-url: "http://notification-service:8000"
