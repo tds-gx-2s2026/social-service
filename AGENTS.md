@@ -48,6 +48,11 @@ When someone gains a follower, Social writes a `social.follow.accepted` event to
 task sends pending events to notification-service (`POST /internal/events`,
 API key) with retries. It only runs when `NOTIFICATION_SERVICE_URL` is set.
 
+Telemetry (`app/observability.py`, ADR 0009 in udesa-x) exports over OTLP a log's
+message template as is and never its args: log with `%s` templates, never f-strings
+or values concatenated into the message. stdout keeps the full message and
+exception for `kubectl logs`; it must never be shipped to Grafana.
+
 ## Testing
 
 Unit tests live in `tests/unit/`; integration tests in `tests/integration/` run

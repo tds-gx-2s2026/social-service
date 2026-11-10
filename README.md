@@ -70,6 +70,32 @@ Toda la configuración (credenciales de base de datos, URL de `identity-service`
 recibe por variables de entorno — ver `.env.example` para la lista completa. Nada queda
 hardcodeado en el código.
 
+## Observabilidad
+
+Apagada por defecto; sólo `OTEL_ENABLED=true` inicializa OpenTelemetry. Emite
+traces HTTP entrantes, httpx saliente y PostgreSQL vía SQLAlchemy, correlacionados
+por W3C TraceContext (sin baggage), `http.server.requests` y
+`http.server.request.duration` (segundos, por ruta plantilla), y logs JSON a stdout
+y OTLP. `/health` queda excluido. No exporta SQL, parámetros, headers, bodies ni
+excepciones. Por OTLP, los logs de la app salen con la plantilla sin interpolar argumentos.
+stdout conserva el diagnóstico que ya imprimía `main` (mensaje y excepción): queda dentro
+del cluster y nunca debe enviarse a Grafana por scraping.
+El outbox no guarda contexto: sus llamadas en segundo plano crean traces propios.
+El cierre de los SDKs tiene un tope total de 5 s.
+
+| Variable | Default / uso |
+|---|---|
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Base HTTPS de Grafana, sin credenciales, query ni fragmento; se agrega `/v1/{traces,metrics,logs}` |
+| `OTEL_EXPORTER_OTLP_AUTHORIZATION` | `Basic <base64>`; header del exporter, sin usar `OTEL_EXPORTER_OTLP_HEADERS` |
+| `OTEL_TRACES_SAMPLER_ARG` | `1`, ratio raíz entre 0 y 1; respeta el muestreo del padre |
+| `OTEL_DEPLOYMENT_ENVIRONMENT` | `production` |
+| `APP_VERSION` | `unknown`; en EKS toma el SHA de la label del pod |
+
+El deploy usa la variable de GitHub `OTEL_ENABLED` (default `false`) y los Secrets
+`GRAFANA_OTLP_ENDPOINT` y `GRAFANA_OTLP_AUTHORIZATION`, inyectados desde el Secret
+del servicio. Con telemetría habilitada, configuración inválida impide el arranque
+sin imprimir valores. Contrato: [ADR 0009](https://github.com/tds-gx-2s2026/udesa-x/blob/main/docs/adr/0009-observabilidad-en-grafana-cloud.md).
+
 ## Testing
 
 Este proyecto sigue la pirámide de testing vista en la materia: muchos unit tests rápidos y
