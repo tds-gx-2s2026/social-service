@@ -1,6 +1,7 @@
 """Configuración y ciclo de vida de las tres señales del contrato ADR 0009."""
 
 import asyncio
+import errno
 import json
 import logging
 import math
@@ -17,6 +18,7 @@ from uuid import UUID, uuid4
 SERVICE = "social-service"
 BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10)
 METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+SAFE_CODE = re.compile(r"[A-Z0-9_]{1,32}")
 request_id = ContextVar("request_id", default=None)
 probe = ContextVar("probe", default=False)
 
@@ -182,7 +184,7 @@ class Telemetry:
     async def outgoing_async_request(self, span, request):
         self.outgoing_request(span, request)
 
-    def emit(self, fields, span=None, diagnostic=None, export=True):
+    def emit(self, fields, span=None, export=True):
         from opentelemetry import trace
         from opentelemetry._logs import SeverityNumber
 
@@ -199,11 +201,9 @@ class Telemetry:
         if sc.is_valid:
             record.update(trace_id=f"{sc.trace_id:032x}", span_id=f"{sc.span_id:016x}")
         payload = json.dumps(record, ensure_ascii=False)
-        # stdout no sale del cluster: conserva el diagnóstico que ya imprimía main.
-        line = json.dumps({**record, **diagnostic}, ensure_ascii=False) if diagnostic else payload
         try:
             with self.output_lock:
-                self.stdout.write(line + "\n")
+                self.stdout.write(payload + "\n")
                 self.stdout.flush()
         except OSError:
             pass
@@ -334,6 +334,32 @@ def safe_span_processor(delegate):
     return SafeSpanProcessor()
 
 
+def error_fields(error):
+    """Tipos y código seguro de la excepción, sin su mensaje: el texto puede traer valores."""
+    types, code, seen = [], None, set()
+    while error is not None and len(types) < 5 and id(error) not in seen:
+        seen.add(id(error))
+        kind = type(error)
+        module = "" if kind.__module__ == "builtins" else f"{kind.__module__}."
+        types.append(module + kind.__qualname__)
+        code = code or safe_code(error)
+        error = error.__cause__ or error.__context__
+    return {"error_type": " > ".join(types), **({"error_code": code} if code else {})}
+
+
+def safe_code(error):
+    # SQLState de PostgreSQL, código de MongoDB o de FCM, errno del sistema.
+    for name in ("pgcode", "sqlstate", "code", "errno"):
+        value = getattr(error, name, None)
+        if name == "errno" and isinstance(value, int):
+            return errno.errorcode.get(value, str(value))
+        if isinstance(value, int) and not isinstance(value, bool):
+            return str(value)
+        if isinstance(value, str) and SAFE_CODE.fullmatch(value):
+            return value
+    return None
+
+
 class JsonHandler(logging.Handler):
     def __init__(self, telemetry):
         super().__init__()
@@ -348,8 +374,8 @@ class JsonHandler(logging.Handler):
         if not (app_log or server_log) and record.levelno < logging.WARNING:
             return
         level = "error" if record.levelno >= 40 else "warn" if record.levelno >= 30 else "info"
-        # Por OTLP sale la plantilla tal cual (los logs usan %s, nunca f-strings);
-        # nunca los args ni exc_info, que pueden traer valores.
+        # stdout y OTLP reciben el mismo registro: la plantilla tal cual (los logs usan %s,
+        # nunca f-strings), nunca los args ni el texto de la excepción.
         if app_log:
             template = record.msg if isinstance(record.msg, str) else "Application log"
         elif server_log:
@@ -357,18 +383,11 @@ class JsonHandler(logging.Handler):
             template = "ASGI server log"
         else:
             template = "Library log"
-        try:
-            diagnostic = {"msg": record.getMessage()}
-        except Exception:
-            diagnostic = {"msg": template}
-        if record.exc_info:
-            diagnostic["error"] = logging.Formatter().formatException(record.exc_info)
+        fields = {"level": level, "msg": template, "logger": record.name}
+        if record.exc_info and record.exc_info[1] is not None:
+            fields.update(error_fields(record.exc_info[1]))
         # Los errores del propio SDK no vuelven a encolarse en OTLP.
-        self.telemetry.emit(
-            {"level": level, "msg": template},
-            diagnostic=diagnostic,
-            export=not record.name.startswith("opentelemetry"),
-        )
+        self.telemetry.emit(fields, export=not record.name.startswith("opentelemetry"))
 
 
 class RequestTelemetry:

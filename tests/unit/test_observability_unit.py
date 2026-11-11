@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import io
 import json
 import logging
@@ -69,12 +70,6 @@ def memory_exporters():
         "metrics": MemoryMetricExporter(),
         "logs": InMemoryLogRecordExporter(),
     }
-
-
-def completion_lines(output):
-    return "\n".join(
-        line for line in output.getvalue().splitlines() if "HTTP request completed" in line
-    )
 
 
 def metrics(exporters):
@@ -364,10 +359,7 @@ async def test_internal_trace_postgresql_metrics_and_log_contract(observed):
             assert point.explicit_bounds == BUCKETS
             assert point.count == 1
             assert point.sum >= 0
-    # stdout conserva el diagnóstico del log de la app; lo que sale por OTLP y el
-    # registro de finalización no llevan valores.
-    assert PRIVATE[3] in output.getvalue()
-    serialized = completion_lines(output) + "".join(span.to_json() for span in spans)
+    serialized = output.getvalue() + "".join(span.to_json() for span in spans)
     serialized += "".join(record.to_json() for record in records)
     serialized += exporters["metrics"].batches[-1].to_json()
     for private in PRIVATE:
@@ -464,7 +456,7 @@ async def test_outbox_sender_propagates_context_and_has_own_root_outside_request
     assert wire[0].headers["X-Request-Id"] == REQUEST_ID
     assert UUID(wire[1].headers["X-Request-Id"])
     assert wire[1].headers["X-Request-Id"] != REQUEST_ID
-    serialized = completion_lines(output) + "".join(span.to_json() for span in spans)
+    serialized = output.getvalue() + "".join(span.to_json() for span in spans)
     serialized += "".join(record.to_json() for record in exporters["logs"].get_finished_logs())
     serialized += exporters["metrics"].batches[-1].to_json()
     for private in PRIVATE:
@@ -555,7 +547,7 @@ async def test_failures_only_export_status_without_exception_values(observed, pa
         assert span.status.description is None
         assert not span.events
     exported = "".join(record.to_json() for record in exporters["logs"].get_finished_logs())
-    assert PRIVATE[7] not in completion_lines(output) + exported
+    assert PRIVATE[7] not in output.getvalue() + exported
     assert PRIVATE[7] not in "".join(span.to_json() for span in spans)
     completed = [
         json.loads(record.log_record.body) for record in exporters["logs"].get_finished_logs()
@@ -684,18 +676,28 @@ async def test_sdk_shutdown_has_total_deadline_and_restores_state(observed, monk
             original()
 
 
-async def test_logs_keep_diagnostic_on_stdout_and_export_only_templates(observed):
+async def test_logs_are_sanitized_on_stdout_and_otlp(observed):
     _app, telemetry, exporters, output, _wire = observed
     template = "Una plantilla nueva: %s"
+
+    class DatabaseError(Exception):
+        pgcode = "28P01"
+
     try:
-        raise RuntimeError(PRIVATE[7])
+        try:
+            raise DatabaseError(PRIVATE[3])
+        except DatabaseError as error:
+            raise RuntimeError(PRIVATE[7]) from error
     except RuntimeError:
         logging.getLogger("app.notification_dispatcher").exception(
             template, PRIVATE[4], extra={"email": PRIVATE[3]}
         )
     logging.getLogger("uvicorn.access").info(PRIVATE[3])
     logging.getLogger("httpx").info(PRIVATE[3])
-    logging.getLogger("sqlalchemy.pool").warning("Pool: %s", PRIVATE[10])
+    try:
+        raise ConnectionRefusedError(errno.ECONNREFUSED, PRIVATE[10])
+    except ConnectionRefusedError:
+        logging.getLogger("sqlalchemy.pool").warning("Pool: %s", PRIVATE[10], exc_info=True)
     logging.getLogger("app.main").info({"value": PRIVATE[0]})
     logging.getLogger("uvicorn.error").error(
         "Traceback (most recent call last):\nRuntimeError: " + PRIVATE[2]
@@ -706,26 +708,25 @@ async def test_logs_keep_diagnostic_on_stdout_and_export_only_templates(observed
     exported = [
         json.loads(record.log_record.body) for record in exporters["logs"].get_finished_logs()
     ]
-    # stdout: el diagnóstico que imprimía main, en JSON. Sin acceso ni INFO de librerías.
-    assert [record["msg"] for record in records] == [
-        "Una plantilla nueva: " + PRIVATE[4],
-        "Pool: " + PRIVATE[10],
-        str({"value": PRIVATE[0]}),
-        "Traceback (most recent call last):\nRuntimeError: " + PRIVATE[2],
-        "Exporter: " + PRIVATE[6],
-    ]
-    assert PRIVATE[7] in records[0]["error"]
-    assert PRIVATE[3] not in output.getvalue()
-    # OTLP: sólo plantillas o textos fijos, y nada del SDK de telemetría.
-    assert [record["msg"] for record in exported] == [
-        template,
-        "Library log",
-        "Application log",
-        "ASGI server log",
+    # Mismo registro saneado en ambos destinos; el log del SDK sólo va a stdout.
+    assert records[:-1] == exported
+    assert [(record["logger"], record["msg"]) for record in records] == [
+        ("app.notification_dispatcher", template),
+        ("sqlalchemy.pool", "Library log"),
+        ("app.main", "Application log"),
+        ("uvicorn.error", "ASGI server log"),
+        ("opentelemetry.sdk", "Library log"),
     ]
     assert [record["level"] for record in exported] == ["error", "warn", "info", "error"]
-    assert all(set(record) == {"timestamp", "level", "service", "msg"} for record in exported)
+    assert records[0]["error_type"].startswith("RuntimeError > ")
+    assert records[0]["error_type"].endswith(".<locals>.DatabaseError")
+    assert records[0]["error_code"] == "28P01"
+    assert records[1]["error_type"] == "ConnectionRefusedError"
+    assert records[1]["error_code"] == "ECONNREFUSED"
+    allowed = {"timestamp", "level", "service", "msg", "logger", "error_type", "error_code"}
+    assert all(set(record) <= allowed for record in records)
     for private in PRIVATE:
+        assert private not in output.getvalue()
         assert private not in json.dumps(exported)
 
 

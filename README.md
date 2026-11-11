@@ -77,9 +77,9 @@ traces HTTP entrantes, httpx saliente y PostgreSQL vía SQLAlchemy, correlaciona
 por W3C TraceContext (sin baggage), `http.server.requests` y
 `http.server.request.duration` (segundos, por ruta plantilla), y logs JSON a stdout
 y OTLP. `/health` queda excluido. No exporta SQL, parámetros, headers, bodies ni
-excepciones. Por OTLP, los logs de la app salen con la plantilla sin interpolar argumentos.
-stdout conserva el diagnóstico que ya imprimía `main` (mensaje y excepción): queda dentro
-del cluster y nunca debe enviarse a Grafana por scraping.
+excepciones. stdout y OTLP reciben los mismos logs saneados: plantilla sin interpolar (o un
+texto fijo para uvicorn y librerías), `logger` y, si hay excepción, `error_type` y
+`error_code` (por ejemplo SQLState o errno), nunca argumentos ni el texto de la excepción.
 El outbox no guarda contexto: sus llamadas en segundo plano crean traces propios.
 El cierre de los SDKs tiene un tope total de 5 s.
 
