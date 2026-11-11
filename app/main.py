@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app import auth, notification_dispatcher
 from app.database import SessionLocal, get_db
 from app.identity_profiles import get_profiles_batch
+from app.observability import initialize_telemetry
 from app.routers import blocks, follow_requests, follows, internal, profiles, reports
 
 NOTIFICATION_SERVICE_URL = os.environ.get("NOTIFICATION_SERVICE_URL", "").strip()
@@ -23,23 +24,30 @@ async def lifespan(_app: FastAPI):
     Sin NOTIFICATION_SERVICE_URL los eventos se acumulan y se mandan cuando se
     configure: social puede desplegarse antes que notification-service.
     """
+    telemetry = initialize_telemetry(_app)
     task = None
-    if notification_dispatcher.is_enabled(NOTIFICATION_SERVICE_URL, auth.INTERNAL_API_KEY):
-        task = asyncio.create_task(
-            notification_dispatcher.run_forever(
-                SessionLocal,
-                notification_dispatcher.http_sender(
-                    NOTIFICATION_SERVICE_URL, auth.INTERNAL_API_KEY
-                ),
-                get_profiles_batch,
-                OUTBOX_DISPATCH_INTERVAL_SECONDS,
+    try:
+        if notification_dispatcher.is_enabled(NOTIFICATION_SERVICE_URL, auth.INTERNAL_API_KEY):
+            task = asyncio.create_task(
+                notification_dispatcher.run_forever(
+                    SessionLocal,
+                    notification_dispatcher.http_sender(
+                        NOTIFICATION_SERVICE_URL, auth.INTERNAL_API_KEY
+                    ),
+                    get_profiles_batch,
+                    OUTBOX_DISPATCH_INTERVAL_SECONDS,
+                )
             )
-        )
-    yield
-    if task is not None:
-        task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
+        yield
+    finally:
+        try:
+            if task is not None:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+        finally:
+            if telemetry is not None:
+                await telemetry.shutdown()
 
 
 app = FastAPI(title="social-service", lifespan=lifespan)
