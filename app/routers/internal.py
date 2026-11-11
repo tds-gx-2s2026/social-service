@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import func, or_, update
+from sqlalchemy import and_, func, or_, update
 from sqlalchemy.orm import Session
 
 from app.auth import AuthenticatedContext, get_current_user, verify_internal_service
@@ -158,6 +158,45 @@ def blocked_ids(viewer_id: UUID, db: Session = Depends(get_db)):
         }
     )
     return {"blockedIds": ids, "truncated": truncated}
+
+
+@router.get(
+    "/users/{user_a}/relationship/{user_b}",
+    dependencies=[Depends(verify_internal_service)],
+)
+def relationship(user_a: UUID, user_b: UUID, db: Session = Depends(get_db)):
+    """Follow mutuo y bloqueos entre dos usuarios, para messaging-service (udesa-x#135).
+
+    `blocked` es verdadero si hay un bloqueo en cualquiera de los dos sentidos, sin
+    decir quién bloqueó a quién. `mutualFollow` solo cuenta follows ACCEPTED en
+    ambos sentidos: una solicitud pendiente no alcanza. Social informa los dos hechos
+    por separado y messaging decide; un bloqueo gana aunque exista el follow mutuo.
+    """
+    blocked = (
+        db.query(Block.id)
+        .filter(
+            or_(
+                and_(Block.blocker_id == user_a, Block.blocked_id == user_b),
+                and_(Block.blocker_id == user_b, Block.blocked_id == user_a),
+            )
+        )
+        .first()
+        is not None
+    )
+    # uq_follow_pair deja a lo sumo una fila por sentido, así que dos follows
+    # aceptados entre el par son exactamente uno de ida y uno de vuelta.
+    accepted_follows = (
+        db.query(func.count(Follow.id))
+        .filter(
+            Follow.status == FollowStatus.ACCEPTED,
+            or_(
+                and_(Follow.follower_id == user_a, Follow.followee_id == user_b),
+                and_(Follow.follower_id == user_b, Follow.followee_id == user_a),
+            ),
+        )
+        .scalar()
+    )
+    return {"mutualFollow": accepted_follows == 2, "blocked": blocked}
 
 
 @router.get(
