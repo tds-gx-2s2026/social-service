@@ -165,3 +165,18 @@ class NotificationOutbox(Base):
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Mute(Base):
+    __tablename__ = "mutes"
+    __table_args__ = (
+        UniqueConstraint("muter_id", "muted_id", name="uq_mute_pair"),
+        CheckConstraint("muter_id <> muted_id", name="ck_no_self_mute"),
+        Index("ix_mutes_owner_created", "muter_id", text("created_at DESC"), text("id DESC")),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    muter_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    muted_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )

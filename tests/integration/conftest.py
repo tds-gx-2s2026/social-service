@@ -30,7 +30,7 @@ def clean_database():
     with engine.begin() as connection:
         connection.execute(
             text(
-                "TRUNCATE TABLE follows, blocks, reports, notification_outbox "
+                "TRUNCATE TABLE mutes, follows, blocks, reports, notification_outbox "
                 "RESTART IDENTITY CASCADE"
             )
         )
