@@ -373,6 +373,7 @@ secreto que usa Identity; Social lo envía sólo en el header
 | DELETE | `/blocks/{userId}` | Bearer | Levanta el bloqueo propio. No restaura los follows eliminados. `404` si no existía. |
 | GET | `/blocks?cursor=` | Bearer | Lista paginada (20) de bloqueados, hidratada contra Identity. |
 | GET | `/internal/users/{viewerId}/blocked-ids` | `X-Internal-Api-Key` | Set bidireccional de ids bloqueados del viewer. Lo consume identity-service para filtrar `GET /users/search`. Tope de 1000 ids, con `truncated: true` al superarlo. |
+| GET | `/internal/users/{a}/relationship/{b}` | `X-Internal-Api-Key` | `{ "mutualFollow": bool, "blocked": bool }` entre dos usuarios, para messaging-service ([#135](https://github.com/tds-gx-2s2026/udesa-x/issues/135)). `blocked` es verdadero si hay un bloqueo en cualquier sentido; `mutualFollow` solo cuenta follows aceptados en ambos sentidos. Informa los dos hechos por separado: messaging decide y un bloqueo gana. |
 
 Un bloqueo en cualquier dirección hace que el otro usuario responda `404` en
 `GET /profiles/{id}/social` y en `POST /follows/{id}`, y lo excluye de

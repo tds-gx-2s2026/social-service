@@ -165,6 +165,11 @@ class FollowRequestRejectResponse(BaseModel):
     rejected: bool = True
 
 
+class RelationshipResponse(BaseModel):
+    mutualFollow: bool
+    blocked: bool
+
+
 class MuteListItem(BaseModel):
     id: UUID
     username: str
