@@ -49,7 +49,11 @@ def test_feed_authors_sugiere_cuentas_populares_no_seguidas(client, db_session):
     response = client.get("/internal/feed-authors", headers={"Authorization": "Bearer test"})
 
     assert response.status_code == 200
-    assert response.json() == {"authorIds": [], "suggestionIds": [str(popular)]}
+    assert response.json() == {
+        "authorIds": [],
+        "suggestionIds": [str(popular)],
+        "mutedAuthorIds": [],
+    }
 
 
 def test_feed_authors_requiere_bearer(client):

@@ -176,3 +176,7 @@ class MuteListItem(BaseModel):
 class MuteListResponse(BaseModel):
     items: list[MuteListItem]
     nextCursor: str | None
+
+
+class MuteResponse(BaseModel):
+    muted: bool

@@ -13,12 +13,12 @@ from app.database import get_db
 from app.hydrated_pages import fill_hydrated_page
 from app.identity_profiles import assert_user_exists, get_profiles_batch
 from app.models import Mute
-from app.schemas import MuteListItem, MuteListResponse
+from app.schemas import MuteListItem, MuteListResponse, MuteResponse
 
 router = APIRouter(prefix="/mutes", tags=["mutes"])
 
 
-@router.post("/{user_id}", status_code=201)
+@router.post("/{user_id}", status_code=201, response_model=MuteResponse)
 async def create_mute(
     user_id: UUID,
     current_user: AuthenticatedContext = Depends(get_current_user),
@@ -44,7 +44,7 @@ async def create_mute(
     return {"muted": True}
 
 
-@router.delete("/{user_id}")
+@router.delete("/{user_id}", response_model=MuteResponse)
 def delete_mute(
     user_id: UUID,
     current_user: AuthenticatedContext = Depends(get_current_user),
