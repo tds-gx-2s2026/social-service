@@ -48,6 +48,11 @@ When someone gains a follower, Social writes a `social.follow.accepted` event to
 task sends pending events to notification-service (`POST /internal/events`,
 API key) with retries. It only runs when `NOTIFICATION_SERVICE_URL` is set.
 
+Logging (`app/observability.py`, ADR 0009 in udesa-x) writes the same sanitized
+record to stdout and OTLP: the message template as is, never its args or the
+exception text. Log with `%s` templates, never f-strings or values concatenated
+into the message; diagnose with the logger, `error_type` and `error_code`.
+
 ## Testing
 
 Unit tests live in `tests/unit/`; integration tests in `tests/integration/` run
