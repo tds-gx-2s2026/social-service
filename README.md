@@ -612,3 +612,9 @@ interno de Notification. Desplegar primero notification-service y verificar su
 readiness; después desplegar Social para vaciar los eventos pendientes. Si
 Notification no responde, el outbox conserva los pendientes y reintenta con el
 backoff existente. No se cambia el Namespace ni el Ingress.
+
+## Silenciar usuarios (#44)
+
+Migración Alembic d94400000001 crea mutes. POST/DELETE /mutes/{userId} y GET /mutes son privados y autenticados. Silenciar no altera follows, bloqueos ni acceso a perfiles. /internal/feed-authors agrega mutedAuthorIds y excluye silenciados de autores/sugerencias. GET /internal/users/{recipient}/muted/{actor} requiere API key y es para supresión de push. No exponer /internal en Gateway. Ver [contrato transversal](https://github.com/tds-gx-2s2026/udesa-x/blob/main/docs/specs/44-silenciar-usuario.md). Desplegar/migrar Social antes de sus consumidores.
+
+POST /mutes/{userId} devuelve 201 con `{ "muted": true }`, incluso si ya existe. DELETE devuelve siempre 200 con `{ "muted": false }`, incluso si no existe (idempotente); a diferencia de DELETE /blocks/{userId}, no devuelve 404 por ausencia.

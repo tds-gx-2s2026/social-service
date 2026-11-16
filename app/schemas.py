@@ -163,3 +163,20 @@ class FollowRequestApproveResponse(BaseModel):
 
 class FollowRequestRejectResponse(BaseModel):
     rejected: bool = True
+
+
+class MuteListItem(BaseModel):
+    id: UUID
+    username: str
+    displayName: str
+    avatarUrl: str | None
+    mutedAt: datetime
+
+
+class MuteListResponse(BaseModel):
+    items: list[MuteListItem]
+    nextCursor: str | None
+
+
+class MuteResponse(BaseModel):
+    muted: bool
