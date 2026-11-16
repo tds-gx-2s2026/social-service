@@ -168,3 +168,20 @@ class FollowRequestRejectResponse(BaseModel):
 class RelationshipResponse(BaseModel):
     mutualFollow: bool
     blocked: bool
+
+
+class MuteListItem(BaseModel):
+    id: UUID
+    username: str
+    displayName: str
+    avatarUrl: str | None
+    mutedAt: datetime
+
+
+class MuteListResponse(BaseModel):
+    items: list[MuteListItem]
+    nextCursor: str | None
+
+
+class MuteResponse(BaseModel):
+    muted: bool

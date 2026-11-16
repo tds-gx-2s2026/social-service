@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.auth import AuthenticatedContext, get_current_user, verify_internal_service
 from app.database import get_db
 from app.follow_counts import follow_counts
-from app.models import Block, Follow, FollowStatus
+from app.models import Block, Follow, FollowStatus, Mute
 from app.notification_outbox import record_follow_accepted
 from app.pair_locks import pair_is_blocked
 from app.schemas import FollowCountsResponse, RelationshipResponse
@@ -100,6 +100,7 @@ def feed_authors(
             Block.blocked_id == viewer_id
         )
     )
+    muted_ids = {str(id_) for (id_,) in db.query(Mute.muted_id).filter(Mute.muter_id == viewer_id)}
     author_ids = [
         str(followee_id)
         for (followee_id,) in db.query(Follow.followee_id)
@@ -108,9 +109,9 @@ def feed_authors(
             Follow.status == FollowStatus.ACCEPTED,
         )
         .order_by(Follow.followee_id)
-        if str(followee_id) not in blocked_ids
+        if str(followee_id) not in blocked_ids | muted_ids
     ]
-    excluded_ids = {str(viewer_id), *author_ids, *blocked_ids}
+    excluded_ids = {str(viewer_id), *author_ids, *blocked_ids, *muted_ids}
     suggestions = [
         str(followee_id)
         for followee_id, _followers in db.query(
@@ -122,7 +123,11 @@ def feed_authors(
         .limit(20)
         if str(followee_id) not in excluded_ids
     ][:5]
-    return {"authorIds": author_ids, "suggestionIds": suggestions}
+    return {
+        "authorIds": author_ids,
+        "suggestionIds": suggestions,
+        "mutedAuthorIds": sorted(muted_ids),
+    }
 
 
 # Tope defensivo: identity mete estos ids en un NOT IN, y una lista sin limite
@@ -205,3 +210,14 @@ def user_follow_counts(user_id: UUID, db: Session = Depends(get_db)) -> FollowCo
     """
     counts = follow_counts(db, user_id)
     return FollowCountsResponse(followers=counts.followers, following=counts.following)
+
+
+@router.get(
+    "/users/{recipient_id}/muted/{actor_id}", dependencies=[Depends(verify_internal_service)]
+)
+def push_mute_policy(recipient_id: UUID, actor_id: UUID, db: Session = Depends(get_db)):
+    muted = (
+        db.query(Mute.id).filter(Mute.muter_id == recipient_id, Mute.muted_id == actor_id).first()
+        is not None
+    )
+    return {"muted": muted}

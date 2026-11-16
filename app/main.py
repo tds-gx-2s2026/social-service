@@ -11,7 +11,7 @@ from app import auth, notification_dispatcher
 from app.database import SessionLocal, get_db
 from app.identity_profiles import get_profiles_batch
 from app.observability import initialize_telemetry
-from app.routers import blocks, follow_requests, follows, internal, profiles, reports
+from app.routers import blocks, follow_requests, follows, internal, mutes, profiles, reports
 
 NOTIFICATION_SERVICE_URL = os.environ.get("NOTIFICATION_SERVICE_URL", "").strip()
 OUTBOX_DISPATCH_INTERVAL_SECONDS = float(os.environ.get("OUTBOX_DISPATCH_INTERVAL_SECONDS", "5"))
@@ -52,6 +52,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="social-service", lifespan=lifespan)
 app.include_router(blocks.router)
+app.include_router(mutes.router)
 app.include_router(follow_requests.router)
 app.include_router(follows.router)
 app.include_router(internal.router)
