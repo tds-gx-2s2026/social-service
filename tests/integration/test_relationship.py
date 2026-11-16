@@ -79,3 +79,17 @@ def test_requiere_api_key_interna(client):
 
 def test_rechaza_ids_que_no_son_uuid(client):
     assert _get(client, "no-es-uuid", uuid.uuid4()).status_code == 422
+
+
+def test_rejects_wrong_internal_key(client):
+    assert (
+        _get(
+            client, uuid.uuid4(), uuid.uuid4(), headers={"X-Internal-Api-Key": "wrong"}
+        ).status_code
+        == 401
+    )
+
+
+def test_unconfigured_internal_key_fails_closed(client, monkeypatch):
+    monkeypatch.setattr(auth, "INTERNAL_API_KEY", "")
+    assert _get(client, uuid.uuid4(), uuid.uuid4()).status_code == 503

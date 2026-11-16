@@ -163,3 +163,8 @@ class FollowRequestApproveResponse(BaseModel):
 
 class FollowRequestRejectResponse(BaseModel):
     rejected: bool = True
+
+
+class RelationshipResponse(BaseModel):
+    mutualFollow: bool
+    blocked: bool

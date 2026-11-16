@@ -10,7 +10,8 @@ from app.database import get_db
 from app.follow_counts import follow_counts
 from app.models import Block, Follow, FollowStatus
 from app.notification_outbox import record_follow_accepted
-from app.schemas import FollowCountsResponse
+from app.pair_locks import pair_is_blocked
+from app.schemas import FollowCountsResponse, RelationshipResponse
 
 router = APIRouter(prefix="/internal", tags=["internal"])
 
@@ -162,6 +163,7 @@ def blocked_ids(viewer_id: UUID, db: Session = Depends(get_db)):
 
 @router.get(
     "/users/{user_a}/relationship/{user_b}",
+    response_model=RelationshipResponse,
     dependencies=[Depends(verify_internal_service)],
 )
 def relationship(user_a: UUID, user_b: UUID, db: Session = Depends(get_db)):
@@ -172,17 +174,7 @@ def relationship(user_a: UUID, user_b: UUID, db: Session = Depends(get_db)):
     ambos sentidos: una solicitud pendiente no alcanza. Social informa los dos hechos
     por separado y messaging decide; un bloqueo gana aunque exista el follow mutuo.
     """
-    blocked = (
-        db.query(Block.id)
-        .filter(
-            or_(
-                and_(Block.blocker_id == user_a, Block.blocked_id == user_b),
-                and_(Block.blocker_id == user_b, Block.blocked_id == user_a),
-            )
-        )
-        .first()
-        is not None
-    )
+    blocked = pair_is_blocked(db, user_a, user_b)
     # uq_follow_pair deja a lo sumo una fila por sentido, así que dos follows
     # aceptados entre el par son exactamente uno de ida y uno de vuelta.
     accepted_follows = (
