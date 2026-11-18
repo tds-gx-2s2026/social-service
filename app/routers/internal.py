@@ -172,18 +172,23 @@ def blocked_ids(viewer_id: UUID, db: Session = Depends(get_db)):
     dependencies=[Depends(verify_internal_service)],
 )
 def relationship(user_a: UUID, user_b: UUID, db: Session = Depends(get_db)):
-    """Follow mutuo y bloqueos entre dos usuarios, para messaging-service (udesa-x#135).
+    """Follows y bloqueos entre dos usuarios, para messaging-service (udesa-x#135)
+    y post-service (udesa-x#108).
 
     `blocked` es verdadero si hay un bloqueo en cualquiera de los dos sentidos, sin
-    decir quién bloqueó a quién. `mutualFollow` solo cuenta follows ACCEPTED en
-    ambos sentidos: una solicitud pendiente no alcanza. Social informa los dos hechos
-    por separado y messaging decide; un bloqueo gana aunque exista el follow mutuo.
+    decir quién bloqueó a quién. `aFollowsB` y `bFollowsA` dicen si hay un follow
+    ACCEPTED en cada sentido, y `mutualFollow` es que estén los dos: una solicitud
+    pendiente no cuenta. Social informa los hechos por separado y cada servicio
+    decide; un bloqueo gana aunque exista el follow. Post los usa para notificar
+    una mención solo si el mencionado puede ver el post (si el autor es privado,
+    el mencionado tiene que seguirlo).
     """
     blocked = pair_is_blocked(db, user_a, user_b)
-    # uq_follow_pair deja a lo sumo una fila por sentido, así que dos follows
-    # aceptados entre el par son exactamente uno de ida y uno de vuelta.
-    accepted_follows = (
-        db.query(func.count(Follow.id))
+    # uq_follow_pair deja a lo sumo una fila por sentido, así que el seguidor de
+    # cada follow aceptado entre el par alcanza para saber el sentido.
+    followers = {
+        follower_id
+        for (follower_id,) in db.query(Follow.follower_id)
         .filter(
             Follow.status == FollowStatus.ACCEPTED,
             or_(
@@ -191,9 +196,16 @@ def relationship(user_a: UUID, user_b: UUID, db: Session = Depends(get_db)):
                 and_(Follow.follower_id == user_b, Follow.followee_id == user_a),
             ),
         )
-        .scalar()
-    )
-    return {"mutualFollow": accepted_follows == 2, "blocked": blocked}
+        .all()
+    }
+    a_follows_b = user_a in followers
+    b_follows_a = user_b in followers
+    return {
+        "mutualFollow": a_follows_b and b_follows_a,
+        "blocked": blocked,
+        "aFollowsB": a_follows_b,
+        "bFollowsA": b_follows_a,
+    }
 
 
 @router.get(
