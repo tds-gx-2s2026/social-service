@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.auth import AuthenticatedContext, get_current_user, verify_internal_service
 from app.database import get_db
 from app.follow_counts import follow_counts
+from app.lists_policy import delete_lists_of_user
 from app.models import Block, Follow, FollowStatus, Mute
 from app.notification_outbox import record_follow_accepted
 from app.pair_locks import pair_is_blocked
@@ -62,6 +63,8 @@ async def delete_user(
     Efecto: elimina todas las filas de `follows` donde `follower_id == user_id`
     o `followee_id == user_id`, sin importar el status.
 
+    Borra tambien sus listas personalizadas y sus membresias en listas ajenas.
+
     No toca `blocks` ni `follow_request_log`.
 
     Idempotente: llamarlo dos veces devuelve 200 y la segunda vez borra 0.
@@ -71,6 +74,7 @@ async def delete_user(
         .filter(or_(Follow.follower_id == user_id, Follow.followee_id == user_id))
         .delete()
     )
+    delete_lists_of_user(db, user_id)
 
     db.commit()
     return {"deletedFollows": deleted_count}

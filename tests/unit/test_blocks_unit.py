@@ -92,7 +92,8 @@ def test_bloqueo_existente_es_idempotente_y_no_llama_a_identity():
     db.commit.assert_called_once()
     # CA.3: aunque el bloqueo ya existiera, el follow que sobrevivio a una
     # carrera se borra igual.
-    db.query.return_value.filter.return_value.delete.assert_called_once()
+    # un DELETE de follows y dos limpiezas de listas (una por sentido)
+    assert db.query.return_value.filter.return_value.delete.call_count == 3
 
 
 def test_crea_bloqueo_nuevo_llama_a_identity_y_borra_el_follow():
@@ -118,7 +119,8 @@ def test_crea_bloqueo_nuevo_llama_a_identity_y_borra_el_follow():
     added = [call.args[0] for call in db.add.call_args_list]
     assert len(added) == 1
     assert isinstance(added[0], Block)
-    db.query.return_value.filter.return_value.delete.assert_called_once()
+    # un DELETE de follows y dos limpiezas de listas (una por sentido)
+    assert db.query.return_value.filter.return_value.delete.call_count == 3
     db.commit.assert_called_once()
 
 

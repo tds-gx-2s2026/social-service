@@ -53,10 +53,10 @@ def test_delete_user_borra_follows_en_ambas_direcciones(client, mock_db):
     response = client.post(f"/internal/users/{user_id}/deleted")
 
     assert response.status_code == 200
-    # Verificar que se llamó a query con Follow
-    mock_db.query.assert_called_once_with(Follow)
+    # Verificar que se llamó a query con Follow (las listas se limpian aparte, tras el borrado)
+    assert mock_db.query.call_args_list[0].args == (Follow,)
     # Verificar que filter fue invocado una sola vez y capturar su argumento
-    filter_call_args = mock_db.query.return_value.filter.call_args
+    filter_call_args = mock_db.query.return_value.filter.call_args_list[0]
     assert filter_call_args is not None
     filter_expression = filter_call_args[0][0]  # Primer arg posicional a filter()
     # Convertir a string y verificar que incluye ambas columnas (garantía de OR)
@@ -64,7 +64,7 @@ def test_delete_user_borra_follows_en_ambas_direcciones(client, mock_db):
     assert "follower_id" in filter_str, f"Filter expression no contiene follower_id: {filter_str}"
     assert "followee_id" in filter_str, f"Filter expression no contiene followee_id: {filter_str}"
     # Verificar que se llamó a delete y retorna el contador
-    mock_db.query.return_value.filter.return_value.delete.assert_called_once()
+    assert mock_db.query.return_value.filter.return_value.delete.call_count == 3
     # Verificar que se commitea
     mock_db.commit.assert_called_once()
 

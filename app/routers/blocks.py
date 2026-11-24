@@ -11,6 +11,7 @@ from app.database import get_db
 from app.hydrated_pages import PAGE_SIZE as PAGE_SIZE
 from app.hydrated_pages import fill_hydrated_page
 from app.identity_profiles import assert_user_exists, get_profiles_batch
+from app.lists_policy import remove_from_owner_lists
 from app.models import Block, Follow
 from app.pair_locks import lock_user_pair
 from app.schemas import BlockListItem, BlockListResponse, BlockResponse, UnblockResponse
@@ -44,6 +45,8 @@ async def create_block(
 ):
     """Bloquea a user_id y rompe la relacion de seguimiento en ambos sentidos.
 
+    Tambien saca a cada uno de las listas del otro (CA.3).
+
     Los contadores no se tocan: app/follow_counts.py los deriva de los follows
     ACCEPTED, asi que borrar las filas ya deja los numeros correctos.
     """
@@ -74,6 +77,8 @@ async def create_block(
             and_(Follow.follower_id == user_id, Follow.followee_id == blocker_id),
         )
     ).delete(synchronize_session=False)
+    remove_from_owner_lists(db, blocker_id, user_id)
+    remove_from_owner_lists(db, user_id, blocker_id)
 
     if existing is not None:
         db.commit()
