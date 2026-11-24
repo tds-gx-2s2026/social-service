@@ -8,8 +8,8 @@ from sqlalchemy.orm import Session
 from app.auth import AuthenticatedContext, get_current_user, verify_internal_service
 from app.database import get_db
 from app.follow_counts import follow_counts
-from app.lists_policy import delete_lists_of_user
-from app.models import Block, Follow, FollowStatus, Mute
+from app.lists_policy import delete_lists_of_user, get_owned_list
+from app.models import Block, Follow, FollowStatus, ListMember, Mute
 from app.notification_outbox import record_follow_accepted
 from app.pair_locks import pair_is_blocked
 from app.schemas import FollowCountsResponse, RelationshipResponse
@@ -131,6 +131,44 @@ def feed_authors(
         "authorIds": author_ids,
         "suggestionIds": suggestions,
         "mutedAuthorIds": sorted(muted_ids),
+    }
+
+
+@router.get("/lists/{list_id}/feed-authors")
+def list_feed_authors(
+    list_id: UUID,
+    current_user: AuthenticatedContext = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Autores del feed de una lista del viewer, para post-service.
+
+    Solo cuentan los miembros que el viewer sigue con follow ACCEPTED y sin
+    bloqueo en ninguna direccion. Los silenciados salen de `authorIds` y se
+    informan en `mutedAuthorIds` (solo miembros, no todos los muteados).
+    """
+    viewer_id = UUID(current_user.sub)
+    get_owned_list(db, list_id, viewer_id)
+    blocked = or_(
+        and_(Block.blocker_id == viewer_id, Block.blocked_id == ListMember.member_id),
+        and_(Block.blocker_id == ListMember.member_id, Block.blocked_id == viewer_id),
+    )
+    rows = (
+        db.query(ListMember.member_id, Mute.id.is_not(None))
+        .join(
+            Follow,
+            and_(
+                Follow.follower_id == viewer_id,
+                Follow.followee_id == ListMember.member_id,
+                Follow.status == FollowStatus.ACCEPTED,
+            ),
+        )
+        .outerjoin(Mute, and_(Mute.muter_id == viewer_id, Mute.muted_id == ListMember.member_id))
+        .filter(ListMember.list_id == list_id, ~db.query(Block.id).filter(blocked).exists())
+        .all()
+    )
+    return {
+        "authorIds": sorted(str(m) for m, muted in rows if not muted),
+        "mutedAuthorIds": sorted(str(m) for m, muted in rows if muted),
     }
 
 
