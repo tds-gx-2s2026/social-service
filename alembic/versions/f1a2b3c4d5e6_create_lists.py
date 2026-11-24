@@ -16,8 +16,18 @@ def upgrade():
         sa.Column("id", sa.UUID(), primary_key=True),
         sa.Column("owner_id", sa.UUID(), nullable=False),
         sa.Column("name", sa.String(25), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
-        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            nullable=False,
+            server_default=sa.text("now()"),
+        ),
+        sa.Column(
+            "updated_at",
+            sa.DateTime(timezone=True),
+            nullable=False,
+            server_default=sa.text("now()"),
+        ),
     )
     op.create_index("ix_lists_owner_created", "lists", ["owner_id", sa.text("created_at DESC")])
     op.create_index(
@@ -35,7 +45,12 @@ def upgrade():
             primary_key=True,
         ),
         sa.Column("member_id", sa.UUID(), primary_key=True),
-        sa.Column("added_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column(
+            "added_at",
+            sa.DateTime(timezone=True),
+            nullable=False,
+            server_default=sa.text("now()"),
+        ),
     )
     op.create_index("ix_list_members_member_id", "list_members", ["member_id"])
 

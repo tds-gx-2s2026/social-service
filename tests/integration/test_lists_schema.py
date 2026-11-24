@@ -1,7 +1,7 @@
 import uuid
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
 from app.models import ListMember, UserList
@@ -35,3 +35,22 @@ def test_deleting_list_cascades_members(db_session):
     db_session.delete(user_list)
     db_session.commit()
     assert db_session.scalars(select(ListMember)).all() == []
+
+
+def test_timestamps_default_in_database(db_session):
+    list_id, member_id = uuid.uuid4(), uuid.uuid4()
+    db_session.execute(
+        text("INSERT INTO lists (id, owner_id, name) VALUES (:id, :owner, 'Amigos')"),
+        {"id": list_id, "owner": uuid.uuid4()},
+    )
+    db_session.execute(
+        text("INSERT INTO list_members (list_id, member_id) VALUES (:l, :m)"),
+        {"l": list_id, "m": member_id},
+    )
+    row = db_session.execute(
+        text("SELECT created_at, updated_at FROM lists WHERE id = :id"), {"id": list_id}
+    ).one()
+    added = db_session.execute(text("SELECT added_at FROM list_members")).scalar_one()
+    assert row.created_at is not None
+    assert row.updated_at is not None
+    assert added is not None
