@@ -143,17 +143,22 @@ def list_feed_authors(
     """Autores del feed de una lista del viewer, para post-service.
 
     Solo cuentan los miembros que el viewer sigue con follow ACCEPTED y sin
-    bloqueo en ninguna direccion. Los silenciados salen de `authorIds` y se
-    informan en `mutedAuthorIds` (solo miembros, no todos los muteados).
+    bloqueo en ninguna direccion. Los miembros silenciados salen de `authorIds`.
+    `mutedAuthorIds` trae TODOS los silenciados del viewer (no solo miembros),
+    igual que `/internal/feed-authors`: post-service lo usa tambien para
+    descartar reposts cuyo original es de un silenciado.
     """
     viewer_id = UUID(current_user.sub)
     get_owned_list(db, list_id, viewer_id)
+    muted_ids = {
+        str(id_) for (id_,) in db.query(Mute.muted_id).filter(Mute.muter_id == viewer_id).all()
+    }
     blocked = or_(
         and_(Block.blocker_id == viewer_id, Block.blocked_id == ListMember.member_id),
         and_(Block.blocker_id == ListMember.member_id, Block.blocked_id == viewer_id),
     )
-    rows = (
-        db.query(ListMember.member_id, Mute.id.is_not(None))
+    members = (
+        db.query(ListMember.member_id)
         .join(
             Follow,
             and_(
@@ -162,13 +167,12 @@ def list_feed_authors(
                 Follow.status == FollowStatus.ACCEPTED,
             ),
         )
-        .outerjoin(Mute, and_(Mute.muter_id == viewer_id, Mute.muted_id == ListMember.member_id))
         .filter(ListMember.list_id == list_id, ~db.query(Block.id).filter(blocked).exists())
         .all()
     )
     return {
-        "authorIds": sorted(str(m) for m, muted in rows if not muted),
-        "mutedAuthorIds": sorted(str(m) for m, muted in rows if muted),
+        "authorIds": sorted(str(m) for (m,) in members if str(m) not in muted_ids),
+        "mutedAuthorIds": sorted(muted_ids),
     }
 
 

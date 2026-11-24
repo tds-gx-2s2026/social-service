@@ -77,20 +77,31 @@ def test_block_en_cualquier_direccion_excluye(client, db_session, viewer):
     assert r.json() == {"authorIds": [str(ok)], "mutedAuthorIds": []}
 
 
-def test_miembro_silenciado_va_a_muted_y_no_a_authors(client, db_session, viewer):
+def test_silenciados_del_viewer_van_a_muted_y_no_a_authors(client, db_session, viewer):
+    # mutedAuthorIds trae TODOS los silenciados del viewer (no solo miembros): post-service
+    # lo usa tambien para descartar reposts de originales silenciados, igual que «Siguiendo».
     ok, muted, muted_non_member = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    other_muter, muted_by_other = uuid.uuid4(), uuid.uuid4()
     db_session.add_all(
         [
             Follow(follower_id=viewer, followee_id=m, status=FollowStatus.ACCEPTED)
             for m in (ok, muted)
         ]
-        + [Mute(muter_id=viewer, muted_id=muted), Mute(muter_id=viewer, muted_id=muted_non_member)]
+        + [
+            Mute(muter_id=viewer, muted_id=muted),
+            Mute(muter_id=viewer, muted_id=muted_non_member),
+            Mute(muter_id=other_muter, muted_id=muted_by_other),
+            Mute(muter_id=other_muter, muted_id=ok),
+        ]
     )
     list_id = make_list(db_session, viewer, [ok, muted])
 
     r = get_feed(client, list_id)
 
-    assert r.json() == {"authorIds": [str(ok)], "mutedAuthorIds": [str(muted)]}
+    assert r.json() == {
+        "authorIds": [str(ok)],
+        "mutedAuthorIds": sorted([str(muted), str(muted_non_member)]),
+    }
 
 
 def test_lista_ajena_o_inexistente_404(client, db_session, viewer):

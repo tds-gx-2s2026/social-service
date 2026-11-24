@@ -312,8 +312,10 @@ del token validado; el endpoint no acepta un `viewerId` enviado por el cliente.
 `{"authorIds": [...], "mutedAuthorIds": [...]}`, ambos ordenados, para que
 post-service arme el feed de una lista personalizada. Incluye solo miembros de la
 lista que el viewer sigue con follow `ACCEPTED` y sin bloqueo en ninguna
-direccion; los silenciados salen de `authorIds` y van a `mutedAuthorIds` (solo
-miembros de esa lista). Responde `404 "List not found"` si la lista no existe o
+direccion; los miembros silenciados salen de `authorIds`. `mutedAuthorIds` trae
+todos los silenciados del viewer (no solo miembros), igual que
+`/internal/feed-authors`, para que post descarte también los reposts cuyo
+original es de un silenciado. Responde `404 "List not found"` si la lista no existe o
 no es del viewer.
 
 `DELETE /follows/{userId}` elimina inmediatamente una relación `ACCEPTED` o

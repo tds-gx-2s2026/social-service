@@ -18,7 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from app.auth import AuthenticatedContext
 from app.cursors import encode_cursor
 from app.lists_policy import MAX_LISTS, MAX_MEMBERS
-from app.models import ListMember
+from app.models import ListMember, Mute
 from app.routers import lists
 from app.routers.internal import list_feed_authors
 from app.schemas import ListCreateRequest, ListUpdateRequest
@@ -208,11 +208,16 @@ def test_rename_nombre_vacio_responde_422_antes_de_tomar_el_lock():
 # ---------------------------------------------------------------- delete
 
 
-def test_delete_borra_la_lista_y_confirma():
+def test_delete_toma_lock_del_dueno_antes_de_leer_y_borra():
     db = MagicMock()
     row = _row()
-    with patch.object(lists, "get_owned_list", return_value=row) as owned:
+    with (
+        patch.object(lists, "lock_owner") as lock,
+        patch.object(lists, "get_owned_list", return_value=row) as owned,
+    ):
+        lock.side_effect = lambda *_: owned.assert_not_called()  # el lock va primero
         response = lists.delete_list(LIST_ID, _ctx(), db)
+    lock.assert_called_once_with(db, OWNER)
     owned.assert_called_once_with(db, LIST_ID, OWNER)
     db.delete.assert_called_once_with(row)
     db.commit.assert_called_once()
@@ -222,6 +227,7 @@ def test_delete_borra_la_lista_y_confirma():
 def test_delete_lista_ajena_responde_404_sin_borrar():
     db = MagicMock()
     with (
+        patch.object(lists, "lock_owner"),
         patch.object(lists, "get_owned_list", side_effect=HTTPException(404, "List not found")),
         pytest.raises(HTTPException) as exc,
     ):
@@ -497,27 +503,36 @@ def test_member_count_devuelve_el_escalar():
 # ---------------------------------------------------------------- internal feed-authors
 
 
-def _feed_db(rows):
-    rows_q = MagicMock()
-    rows_q.join.return_value.outerjoin.return_value.filter.return_value.all.return_value = rows
+def _feed_db(members, muted=()):
+    members_q = MagicMock()
+    members_q.join.return_value.filter.return_value.all.return_value = [(m,) for m in members]
+    muted_q = MagicMock()
+    muted_q.filter.return_value.all.return_value = [(m,) for m in muted]
     db = MagicMock()
-    db.query.side_effect = lambda *entities: rows_q if len(entities) == 2 else MagicMock()
+    db.query.side_effect = lambda entity: {
+        ListMember.member_id: members_q,
+        Mute.muted_id: muted_q,
+    }.get(entity, MagicMock())
     return db
 
 
-def test_feed_authors_separa_silenciados_y_ordena_los_ids():
-    a, b, c = sorted(uuid.uuid4() for _ in range(3))
-    db = _feed_db([(c, False), (b, True), (a, False)])
+def test_feed_authors_saca_miembros_silenciados_y_devuelve_todos_los_silenciados():
+    a, b, c, outsider = sorted(uuid.uuid4() for _ in range(4))
+    db = _feed_db(members=[c, b, a], muted=[outsider, b])
     with patch("app.routers.internal.get_owned_list") as owned:
         result = list_feed_authors(LIST_ID, _ctx(), db)
     owned.assert_called_once_with(db, LIST_ID, OWNER)
-    assert result == {"authorIds": [str(a), str(c)], "mutedAuthorIds": [str(b)]}
+    assert result == {
+        "authorIds": [str(a), str(c)],
+        "mutedAuthorIds": sorted([str(b), str(outsider)]),
+    }
 
 
-def test_feed_authors_lista_vacia():
+def test_feed_authors_lista_vacia_igual_informa_silenciados():
+    muted = uuid.uuid4()
     with patch("app.routers.internal.get_owned_list"):
-        result = list_feed_authors(LIST_ID, _ctx(), _feed_db([]))
-    assert result == {"authorIds": [], "mutedAuthorIds": []}
+        result = list_feed_authors(LIST_ID, _ctx(), _feed_db([], muted=[muted]))
+    assert result == {"authorIds": [], "mutedAuthorIds": [str(muted)]}
 
 
 def test_feed_authors_lista_ajena_responde_404_sin_consultar():

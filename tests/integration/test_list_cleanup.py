@@ -158,6 +158,7 @@ def test_put_member_vs_unfollow_race_leaves_no_orphan(db_session, session_factor
         t.start()
     for t in threads:
         t.join(timeout=15)
+    assert not any(t.is_alive() for t in threads)
 
     assert not errors
     db_session.expire_all()

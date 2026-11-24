@@ -150,7 +150,10 @@ def delete_list(
     current_user: AuthenticatedContext = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    row = get_owned_list(db, list_id, UUID(current_user.sub))
+    owner = UUID(current_user.sub)
+    # Mismo lock que POST/PATCH/PUT: un PUT de miembro concurrente no inserta en una lista borrada.
+    lock_owner(db, owner)
+    row = get_owned_list(db, list_id, owner)
     db.delete(row)
     db.commit()
     return Response(status_code=204)
