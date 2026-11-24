@@ -207,3 +207,20 @@ class ListCreateRequest(BaseModel):
 
 class ListUpdateRequest(BaseModel):
     name: str
+
+
+class ListMemberItem(BaseModel):
+    id: UUID
+    username: str
+    displayName: str
+    avatarUrl: str | None
+    addedAt: datetime
+
+
+class ListMemberListResponse(BaseModel):
+    items: list[ListMemberItem]
+    nextCursor: str | None
+
+
+class ListMemberResponse(BaseModel):
+    member: bool
