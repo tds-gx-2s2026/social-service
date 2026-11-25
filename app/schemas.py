@@ -168,6 +168,8 @@ class FollowRequestRejectResponse(BaseModel):
 class RelationshipResponse(BaseModel):
     mutualFollow: bool
     blocked: bool
+    aFollowsB: bool
+    bFollowsA: bool
 
 
 class MuteListItem(BaseModel):
