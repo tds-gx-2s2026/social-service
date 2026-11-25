@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.auth import AuthenticatedContext, get_current_user, get_user_privacy
 from app.database import get_db
 from app.follow_counts import follow_pair_counts
+from app.lists_policy import remove_from_owner_lists
 from app.models import Follow, FollowRequestLog, FollowStatus
 from app.notification_outbox import record_follow_accepted
 from app.pair_locks import lock_user_pair
@@ -115,8 +116,14 @@ async def delete_follow(
     current_user: AuthenticatedContext = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    """Deja de seguir a user_id y lo saca de las listas propias (CA.3).
+
+    Toma el lock del par antes de leer el follow para serializarse con
+    PUT /lists/{id}/members, que chequea el follow bajo el mismo lock.
+    """
     follower_id = UUID(current_user.sub)
 
+    lock_user_pair(db, follower_id, user_id)
     existing = (
         db.query(Follow)
         .filter(Follow.follower_id == follower_id, Follow.followee_id == user_id)
@@ -126,6 +133,7 @@ async def delete_follow(
         raise HTTPException(status_code=404, detail="Follow not found")
 
     db.delete(existing)
+    remove_from_owner_lists(db, follower_id, user_id)
     db.commit()
     counts = follow_pair_counts(db, follower_id, user_id)
     return UnfollowResponse(

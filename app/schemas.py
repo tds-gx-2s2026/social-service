@@ -187,3 +187,40 @@ class MuteListResponse(BaseModel):
 
 class MuteResponse(BaseModel):
     muted: bool
+
+
+class ListItem(BaseModel):
+    id: UUID
+    name: str
+    memberCount: int
+    createdAt: datetime
+    containsMember: bool | None = None
+
+
+class ListCollectionResponse(BaseModel):
+    items: list[ListItem]
+
+
+class ListCreateRequest(BaseModel):
+    name: str
+
+
+class ListUpdateRequest(BaseModel):
+    name: str
+
+
+class ListMemberItem(BaseModel):
+    id: UUID
+    username: str
+    displayName: str
+    avatarUrl: str | None
+    addedAt: datetime
+
+
+class ListMemberListResponse(BaseModel):
+    items: list[ListMemberItem]
+    nextCursor: str | None
+
+
+class ListMemberResponse(BaseModel):
+    member: bool

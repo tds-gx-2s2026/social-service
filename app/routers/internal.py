@@ -8,7 +8,8 @@ from sqlalchemy.orm import Session
 from app.auth import AuthenticatedContext, get_current_user, verify_internal_service
 from app.database import get_db
 from app.follow_counts import follow_counts
-from app.models import Block, Follow, FollowStatus, Mute
+from app.lists_policy import delete_lists_of_user, get_owned_list
+from app.models import Block, Follow, FollowStatus, ListMember, Mute
 from app.notification_outbox import record_follow_accepted
 from app.pair_locks import pair_is_blocked
 from app.schemas import FollowCountsResponse, RelationshipResponse
@@ -62,6 +63,8 @@ async def delete_user(
     Efecto: elimina todas las filas de `follows` donde `follower_id == user_id`
     o `followee_id == user_id`, sin importar el status.
 
+    Borra tambien sus listas personalizadas y sus membresias en listas ajenas.
+
     No toca `blocks` ni `follow_request_log`.
 
     Idempotente: llamarlo dos veces devuelve 200 y la segunda vez borra 0.
@@ -71,6 +74,7 @@ async def delete_user(
         .filter(or_(Follow.follower_id == user_id, Follow.followee_id == user_id))
         .delete()
     )
+    delete_lists_of_user(db, user_id)
 
     db.commit()
     return {"deletedFollows": deleted_count}
@@ -126,6 +130,48 @@ def feed_authors(
     return {
         "authorIds": author_ids,
         "suggestionIds": suggestions,
+        "mutedAuthorIds": sorted(muted_ids),
+    }
+
+
+@router.get("/lists/{list_id}/feed-authors")
+def list_feed_authors(
+    list_id: UUID,
+    current_user: AuthenticatedContext = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Autores del feed de una lista del viewer, para post-service.
+
+    Solo cuentan los miembros que el viewer sigue con follow ACCEPTED y sin
+    bloqueo en ninguna direccion. Los miembros silenciados salen de `authorIds`.
+    `mutedAuthorIds` trae TODOS los silenciados del viewer (no solo miembros),
+    igual que `/internal/feed-authors`: post-service lo usa tambien para
+    descartar reposts cuyo original es de un silenciado.
+    """
+    viewer_id = UUID(current_user.sub)
+    get_owned_list(db, list_id, viewer_id)
+    muted_ids = {
+        str(id_) for (id_,) in db.query(Mute.muted_id).filter(Mute.muter_id == viewer_id).all()
+    }
+    blocked = or_(
+        and_(Block.blocker_id == viewer_id, Block.blocked_id == ListMember.member_id),
+        and_(Block.blocker_id == ListMember.member_id, Block.blocked_id == viewer_id),
+    )
+    members = (
+        db.query(ListMember.member_id)
+        .join(
+            Follow,
+            and_(
+                Follow.follower_id == viewer_id,
+                Follow.followee_id == ListMember.member_id,
+                Follow.status == FollowStatus.ACCEPTED,
+            ),
+        )
+        .filter(ListMember.list_id == list_id, ~db.query(Block.id).filter(blocked).exists())
+        .all()
+    )
+    return {
+        "authorIds": sorted(str(m) for (m,) in members if str(m) not in muted_ids),
         "mutedAuthorIds": sorted(muted_ids),
     }
 

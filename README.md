@@ -308,6 +308,16 @@ hasta cinco cuentas populares todavía no seguidas. Excluye relaciones pendiente
 y usuarios bloqueados en cualquiera de las dos direcciones. El viewer se deriva
 del token validado; el endpoint no acepta un `viewerId` enviado por el cliente.
 
+`GET /internal/lists/{list_id}/feed-authors` (Bearer del usuario final) devuelve
+`{"authorIds": [...], "mutedAuthorIds": [...]}`, ambos ordenados, para que
+post-service arme el feed de una lista personalizada. Incluye solo miembros de la
+lista que el viewer sigue con follow `ACCEPTED` y sin bloqueo en ninguna
+direccion; los miembros silenciados salen de `authorIds`. `mutedAuthorIds` trae
+todos los silenciados del viewer (no solo miembros), igual que
+`/internal/feed-authors`, para que post descarte también los reposts cuyo
+original es de un silenciado. Responde `404 "List not found"` si la lista no existe o
+no es del viewer.
+
 `DELETE /follows/{userId}` elimina inmediatamente una relación `ACCEPTED` o
 `PENDING`, sin confirmación, y devuelve los contadores derivados después de la
 transacción: `viewerFollowingCount` y `targetFollowersCount`. La siguiente
