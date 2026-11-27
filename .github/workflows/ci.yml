@@ -15,6 +15,7 @@ env:
 jobs:
   lint:
     runs-on: [self-hosted, tds]
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - run: docker build -f Dockerfile.test -t social-service-tests .
@@ -23,6 +24,7 @@ jobs:
 
   unit-tests:
     runs-on: [self-hosted, tds]
+    timeout-minutes: 30
     env:
       INTERNAL_API_KEY: ${{ secrets.INTERNAL_API_KEY }}
     steps:
@@ -66,6 +68,7 @@ jobs:
     needs: unit-tests
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, tds]
+    timeout-minutes: 30
     permissions:
       contents: write
     concurrency:
@@ -87,6 +90,7 @@ jobs:
 
   integration-tests:
     runs-on: [self-hosted, tds]
+    timeout-minutes: 30
     needs: [lint, unit-tests]
     env:
       DB_USERNAME: ${{ secrets.DB_USERNAME }}
