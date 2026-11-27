@@ -14,7 +14,8 @@ env:
 
 jobs:
   lint:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, tds]
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - run: docker build -f Dockerfile.test -t social-service-tests .
@@ -22,7 +23,8 @@ jobs:
       - run: docker run --rm social-service-tests ruff format --check app/ tests/
 
   unit-tests:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, tds]
+    timeout-minutes: 30
     env:
       INTERNAL_API_KEY: ${{ secrets.INTERNAL_API_KEY }}
     steps:
@@ -65,7 +67,8 @@ jobs:
   coverage-badge:
     needs: unit-tests
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, tds]
+    timeout-minutes: 30
     permissions:
       contents: write
     concurrency:
@@ -86,7 +89,8 @@ jobs:
           .github/scripts/coverage-badge.sh publish "$pct"
 
   integration-tests:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, tds]
+    timeout-minutes: 30
     needs: [lint, unit-tests]
     env:
       DB_USERNAME: ${{ secrets.DB_USERNAME }}

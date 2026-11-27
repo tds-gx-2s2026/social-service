@@ -34,7 +34,8 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, tds]
+    timeout-minutes: 45
     env:
       NAMESPACE: tds-group-2
       DEPLOYMENT: social-service
@@ -74,7 +75,7 @@ jobs:
           if docker manifest inspect "$IMAGE:$IMAGE_TAG" > /dev/null 2>&1; then
             echo "La imagen $IMAGE_TAG ya existe en ECR: no se reconstruye."
           else
-            docker build -t "$IMAGE:$IMAGE_TAG" .
+            docker build --platform linux/amd64 -t "$IMAGE:$IMAGE_TAG" .
             docker push "$IMAGE:$IMAGE_TAG"
           fi
 
