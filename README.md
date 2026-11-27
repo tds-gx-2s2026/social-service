@@ -2,7 +2,9 @@
 
 [![Cobertura de unit tests](https://github.com/tds-gx-2s2026/social-service/raw/badges/coverage.svg)](https://github.com/tds-gx-2s2026/social-service/actions/workflows/ci.yml)
 
-Microservicio de grafo social (follows, blocks) para UdeSA-X. Python/FastAPI + SQLAlchemy + PostgreSQL.
+Microservicio social de UdeSA-X: follows y solicitudes de follow, bloqueos, silenciados, denuncias y listas. Python/FastAPI + SQLAlchemy + PostgreSQL.
+
+Las reglas para trabajar en el repo están en [AGENTS.md](AGENTS.md).
 
 ## Levantar el servicio localmente
 
